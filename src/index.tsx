@@ -171,6 +171,7 @@ declare const SteamClient: any;
 
 const VIBRATION_LABELS = ["Off", "25%", "50%", "75%", "100%"];
 const WRITE_DELAY_MS = 500; // sliders write once they stop moving: the pad stores every write in flash
+const VIBRATION_DELAY_MS = 150; // five notches: short wait, so the buzz follows the slider
 
 const LIGHT_MODES: { data: Lights["mode"]; label: string }[] = [
   { data: "untouched", label: "Not controlled" },
@@ -660,7 +661,7 @@ function Content() {
             notchCount={5}
             notchLabels={VIBRATION_LABELS.map((label, notchIndex) => ({ notchIndex, label }))}
             notchTicksVisible
-            onChange={(v: number) => write("vibration", v, WRITE_DELAY_MS)}
+            onChange={(v: number) => write("vibration", v, VIBRATION_DELAY_MS)}
           />
         </PanelSectionRow>
       </PanelSection>
