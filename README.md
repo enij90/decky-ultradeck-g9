@@ -4,41 +4,50 @@ A [Decky](https://github.com/SteamDeckHomebrew/decky-loader) plugin for the **Le
 controller (2025, USB `3537:1134`): its settings and its lights from the Quick Access menu, with no
 need for the Legion app or for the controller's own M shortcuts.
 
-Made for my [Armada port for the Legion Tab Gen 3](https://github.com/enij90/armada-tb321fu) and
-the patched G9 firmware from [legion-g9-firmware](https://github.com/enij90/legion-g9-firmware),
-which takes the M shortcuts out. **Experimental**: so far tested only on my own controller.
+Made for my [Armada port for the Legion Tab Gen 3](https://github.com/enij90/armada-tb321fu).
+**Experimental**: so far tested only on my own controller.
 
-## What it does
+Four tabs, switched with LB/RB: **Lights**, **Triggers**, **Sticks** and **Pad**. The controller stores
+every setting itself, so they stay when the plugin is gone. The plugin talks to it over its vendor
+HID interface (usage page `0xFF7A`); the controller must be in Android mode (blue light).
 
-Four tabs, switched with LB/RB:
+## With the stock firmware
 
-- **Lights**: Static, Breathing, Rainbow or off, with color, brightness and speed, and **Ambilight**:
-  the grips follow the edges of the game picture, one color per LED with the per-LED firmware, one
-  per grip without it. The lights come back after sleep and when the controller reconnects.
+Everything here works with the controller's own firmware, as Lenovo ships it:
+
+- **Lights**: Static, Breathing, Rainbow or off, with color, brightness and speed. The lights come
+  back after sleep and when the controller reconnects.
+- **Ambilight**: the grips follow the edges of the game picture, one color per grip.
 - **Triggers**: quick trigger for LT and RT, and the start and end of each trigger's travel on one bar
   with two handles.
 - **Sticks**: inner dead zone and outer zone of each stick, also on one bar with two handles.
 - **Pad**: grip vibration, d-pad diagonal lock, left stick ↔ d-pad swap, A↔B and X↔Y swap, the
-  firmware version, factory defaults, and **Swap Legion and M** (Legion opens the Quick Access menu,
-  M is the Steam button).
+  firmware version and factory defaults.
 
-The controller stores every setting itself, so they stay when the plugin is gone. The plugin talks
-to it over its vendor HID interface (usage page `0xFF7A`); the controller must be in Android mode
-(blue light).
+## With the patched firmware
+
+These need the patched firmware from
+[legion-g9-firmware](https://github.com/enij90/legion-g9-firmware):
+
+- **Ambilight, one color per LED** (per-LED patch): every grip LED follows its own piece of the
+  screen edge, and the Legion button follows the LED next to it. With any other firmware leave "One
+  color per LED" off, or the grips jump between colors.
+- **Swap Legion and M** (buttons patch): Legion opens the Quick Access menu and M is the Steam button.
+  The stock firmware does not report M at all.
+- **No firmware shortcuts in the way** (buttons patch): with the stock firmware the controller's own
+  M shortcuts (stick as a mouse, light and vibration changes, turbo) still run next to the plugin;
+  the patch takes them out, so the plugin is the only place these settings change.
+
+Patched images built before December 2026 restart the controller as soon as Breathing is chosen:
+flash a current one.
 
 ## Requirements
 
 - Decky Loader on a system where the G9 shows up as `/dev/hidraw*`.
 - **Ambilight**: gamescope's PipeWire screen capture and `python3` on the host.
-- **One color per LED**: the per-LED patch from
-  [legion-g9-firmware](https://github.com/enij90/legion-g9-firmware). With the stock firmware leave
-  "One color per LED" off.
-- **Breathing**: the stock firmware or a current patched image. Patched images built before
-  December 2026 restart the controller in Breathing.
 - **Swap Legion and M**: InputPlumber with the G9 capability map (`lenovo_legion_g9`), as in Armada.
   The plugin writes a copy of that map with the two buttons swapped to
   `/etc/inputplumber/capability_maps.d/` and restarts InputPlumber; turning the swap off deletes it.
-  M needs the paddles patch of the firmware to be a button at all.
 
 ## Build and install
 
