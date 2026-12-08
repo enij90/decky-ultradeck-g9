@@ -48,16 +48,22 @@ flash a current one.
   The plugin writes a copy of that map with the two buttons swapped to
   `/etc/inputplumber/capability_maps.d/` and restarts InputPlumber; turning the swap off deletes it.
 
-## Build and install
+## Install
+
+1. Download `ultradeck-g9-<version>.zip` from the
+   [latest release](https://github.com/enij90/decky-ultradeck-g9/releases/latest).
+2. In Decky's settings turn on **Developer mode**, then in the **Developer** tab choose **Install
+   Plugin from ZIP File** and pick the zip.
+
+To update, install the new zip the same way.
+
+## Build
 
 ```sh
 corepack pnpm install
 corepack pnpm run build
+python3 tools/package.py    # writes ultradeck-g9-<version>.zip
 ```
-
-Then zip `dist/`, `main.py`, `plugin.json`, `package.json`, `LICENSE` and `py_modules/` into a
-`ultradeck-g9/` folder and install the zip in Decky (developer mode, install from file), or copy that
-folder to `~/homebrew/plugins/` and restart Decky.
 
 ## Credits
 
