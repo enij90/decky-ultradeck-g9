@@ -60,6 +60,9 @@ class Plugin:
     async def set_setting(self, key, value):
         def work(g9):
             g9.apply(key, value)
+            if key == "vibration" and int(value) > 0:
+                # Let the new strength be felt.
+                g9.rumble(g9gcm.VIBRATION_LEVELS[int(value)])
             return g9.state()
 
         decky.logger.info("G9: set %s = %s", key, value)

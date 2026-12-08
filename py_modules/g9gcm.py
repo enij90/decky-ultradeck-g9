@@ -230,6 +230,17 @@ class G9:
         if (got := self.get_vibration()) != (left, right):
             raise G9Error(f"vibration: wrote {(left, right)}, read back {got}")
 
+    def rumble(self, strength, seconds=0.25):
+        """Run the controller's own motors for a moment (04 + 8 strength bytes, no reply; zeros stop).
+        From the Legion app (GcmVibrationUtil). It goes to the pad, not to the tablet."""
+        strength = max(0, min(100, int(strength)))
+        with self.lock:
+            os.write(self.fd, bytes([0x00, 0x04] + [strength] * 8))
+            try:
+                time.sleep(seconds)
+            finally:
+                os.write(self.fd, bytes([0x00, 0x04] + [0] * 8))
+
     # ---- button layout (1E) ----
 
     def get_layout(self):
