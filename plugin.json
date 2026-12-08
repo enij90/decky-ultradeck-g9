@@ -1,0 +1,11 @@
+{
+  "name": "G9 Settings",
+  "author": "enij90",
+  "flags": ["root", "_root"],
+  "api_version": 1,
+  "publish": {
+    "tags": ["root", "controller", "legion"],
+    "description": "Settings for the Lenovo Legion G9 controller: vibration, dead zones, quick trigger, D-pad and button layout.",
+    "image": ""
+  }
+}
