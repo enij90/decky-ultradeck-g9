@@ -59,10 +59,11 @@ class Plugin:
 
     async def set_setting(self, key, value):
         def work(g9):
-            if key == "vibration" and int(value) > 0:
-                # Let the new strength be felt, before the slower write and read-back.
-                g9.rumble(g9gcm.VIBRATION_LEVELS[int(value)])
             g9.apply(key, value)
+            if key == "vibration" and int(value) > 0:
+                # Let the new strength be felt. The pad scales its motors by the stored grip level
+                # (at 0 they stay still), so this goes after the write, at full strength.
+                g9.rumble(100)
             return g9.state()
 
         decky.logger.info("G9: set %s = %s", key, value)
