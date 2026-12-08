@@ -44,7 +44,9 @@ flash a current one.
 ## Requirements
 
 - Decky Loader on a system where the G9 shows up as `/dev/hidraw*`.
-- **Ambilight**: gamescope's PipeWire screen capture and `python3` on the host.
+- **Ambilight**: Steam's game mode on gamescope, which shares the game picture over PipeWire, and
+  `python3`. Both come with Armada, SteamOS and the other gamescope-based systems; on a plain desktop
+  session there is no picture to follow.
 - **Swap Legion and M**: InputPlumber with the G9 capability map (`lenovo_legion_g9`), as in Armada.
   The plugin writes a copy of that map with the two buttons swapped to
   `/etc/inputplumber/capability_maps.d/` and restarts InputPlumber; turning the swap off deletes it.
