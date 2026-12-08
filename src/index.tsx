@@ -76,7 +76,7 @@ function ButtonSwapToggle() {
           const r = await setButtonSwap(on);
           setSwapped(r.swapped);
           setBusy(false);
-          if (r.error) toaster.toast({ title: "G9 Settings", body: r.error });
+          if (r.error) toaster.toast({ title: "UltraDeck G9", body: r.error });
         }}
       />
     </PanelSectionRow>
@@ -422,7 +422,7 @@ function Content() {
   const timers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
 
   const apply = useCallback((next: State) => {
-    if (!next.connected && next.error) toaster.toast({ title: "G9 Settings", body: next.error });
+    if (!next.connected && next.error) toaster.toast({ title: "UltraDeck G9", body: next.error });
     setState(next);
   }, []);
 
@@ -718,8 +718,8 @@ export default definePlugin(() => {
     setTimeout(() => resumeLights().catch(() => undefined), 2000);
   });
   return {
-    name: "G9 Settings",
-    titleView: <div className={staticClasses.Title}>G9 Settings</div>,
+    name: "UltraDeck G9",
+    titleView: <div className={staticClasses.Title}>UltraDeck G9</div>,
     content: <Content />,
     icon: <FaGamepad />,
     onDismount() {

@@ -1,4 +1,4 @@
-# G9 Settings
+# UltraDeck G9
 
 A [Decky](https://github.com/SteamDeckHomebrew/decky-loader) plugin for the **Lenovo Legion G9**
 controller (2025, USB `3537:1134`): its settings and its lights from the Quick Access menu, with no
@@ -48,7 +48,7 @@ corepack pnpm run build
 ```
 
 Then zip `dist/`, `main.py`, `plugin.json`, `package.json`, `LICENSE` and `py_modules/` into a
-`g9-settings/` folder and install the zip in Decky (developer mode, install from file), or copy that
+`ultradeck-g9/` folder and install the zip in Decky (developer mode, install from file), or copy that
 folder to `~/homebrew/plugins/` and restart Decky.
 
 ## Credits

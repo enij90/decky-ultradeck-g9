@@ -11,7 +11,9 @@ import subprocess
 
 SYSTEM_MAP = "/usr/share/inputplumber/capability_maps/lenovo_legion_g9.yaml"
 OVERRIDE = "/etc/inputplumber/capability_maps.d/zz-lenovo_legion_g9.yaml"
-MARKER = "# Written by the G9 Settings Decky plugin: Legion and M swapped. Delete it to undo.\n"
+MARKER = "# Written by the UltraDeck G9 Decky plugin: Legion and M swapped. Delete it to undo.\n"
+# Files written before the plugin was renamed carry this one.
+OLD_MARKERS = ("# Written by the G9 Settings Decky plugin: Legion and M swapped. Delete it to undo.\n",)
 
 LEGION = ("BTN_MODE", "Guide")
 M = ("BTN_TRIGGER_HAPPY3", "QuickAccess")
@@ -49,7 +51,7 @@ def _is_ours(text):
     """Our file, or the same swap without the marker (made by hand before the plugin had it)."""
     if text is None:
         return False
-    if text.startswith(MARKER):
+    if text.startswith((MARKER,) + OLD_MARKERS):
         return True
     system = _read(SYSTEM_MAP)
     return system is not None and text == swapped_map(system)[len(MARKER):]
@@ -94,7 +96,7 @@ def set_swapped(on):
 def refresh():
     """After a system update the copy may be older than the system map: rebuild it."""
     current = _read(OVERRIDE)
-    if current is None or not current.startswith(MARKER):
+    if current is None or not current.startswith((MARKER,) + OLD_MARKERS):
         return False
     system = _read(SYSTEM_MAP)
     if system is None:

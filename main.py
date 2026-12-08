@@ -171,7 +171,7 @@ class Plugin:
         self.leds = G9Lights()
         runtime_dir, uid, gid = _user()
         self.ambilight = Ambilight(self._apply_zones, runtime_dir, uid, gid)
-        decky.logger.info("G9 Settings loaded, lights mode %s", self.lights["mode"])
+        decky.logger.info("UltraDeck G9 loaded, lights mode %s", self.lights["mode"])
         await self._apply_lights()
         try:
             if await asyncio.to_thread(buttonmap.refresh):
