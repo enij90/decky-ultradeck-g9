@@ -1,5 +1,7 @@
 # UltraDeck G9
 
+[![Discord: Armada LegionTab3](https://img.shields.io/badge/Discord-Armada%20LegionTab3-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/vdGuWa6sUK)
+
 A [Decky](https://github.com/SteamDeckHomebrew/decky-loader) plugin for the **Lenovo Legion G9**
 controller (2025, USB `3537:1134`): its settings and its lights from the Quick Access menu, with no
 need for the Legion app or for the controller's own M shortcuts.
