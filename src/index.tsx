@@ -13,7 +13,9 @@ import {
 } from "@decky/ui";
 import { callable, definePlugin, toaster } from "@decky/api";
 import { ReactElement, useCallback, useEffect, useRef, useState } from "react";
-import { FaDotCircle, FaGamepad, FaHandPointer, FaLightbulb, FaSlidersH } from "react-icons/fa";
+import { FaGamepad, FaLightbulb } from "react-icons/fa";
+import { LuGamepad2 } from "react-icons/lu";
+import { TbAdjustmentsHorizontal } from "react-icons/tb";
 
 type State = {
   connected: boolean;
@@ -134,7 +136,7 @@ function PaddlesSection() {
   const withMacro = [...options, { data: MACRO, label: "Macro (Legion app)" }];
 
   return (
-    <PanelSection>
+    <PanelSection title="Back paddles">
       <PanelSectionRow>
         Use this if you have the stock firmware. If you have the custom firmware, the paddles are
         buttons of their own (L4, R4, L5, R5): set them in Steam's controller settings and leave them
@@ -560,6 +562,25 @@ function LegionButtonLight({ lights, change }: { lights: Lights; change: (c: Par
   );
 }
 
+// Trigger seen from the side, and a stick: drawn for the plugin, in the style of the Legion app.
+const TriggerIcon = () => (
+  <svg viewBox="0 0 24 24" width="1em" height="1em" fill="currentColor">
+    <path d="M5.5 3h3.2v17H7a3 3 0 0 1-3-3V4.5A1.5 1.5 0 0 1 5.5 3z" />
+    <path d="M10 3h1.6c3.2 0 5.3 2.7 6.4 6.6l2.2 8.1c.4 1.2-.5 2.3-1.7 2.3H10z" />
+  </svg>
+);
+
+const StickIcon = () => (
+  <svg viewBox="0 0 24 24" width="1em" height="1em" fill="currentColor">
+    <path
+      fillRule="evenodd"
+      d="M13 2a5.5 5.5 0 1 1 0 11 5.5 5.5 0 0 1 0-11zm1.2 2.3a.9.9 0 0 0-.4 1.7 2.6 2.6 0 0 1 1.5 1.6.9.9 0 1 0 1.7-.6 4.4 4.4 0 0 0-2.5-2.6.9.9 0 0 0-.3-.1z"
+    />
+    <path d="M10.3 12.2l1.7.9-2.3 4.4-1.7-.9z" />
+    <path d="M4 21.2c0-1.9 1.6-3.4 3.5-3.4h4.5c1.9 0 3.5 1.5 3.5 3.4v.3H4z" />
+  </svg>
+);
+
 let lastTab = "lights";
 
 function Content() {
@@ -648,7 +669,19 @@ function Content() {
     </PanelSectionRow>
   );
 
-  const pad = (
+  const buttons = (
+    <>
+      <PanelSection>
+        {toggle("dpad_diagonal_lock", "D-pad diagonal lock")}
+        {toggle("left_stick_dpad_swap", "Swap left stick and D-pad")}
+        {toggle("layout_swapped", "Swap A↔B and X↔Y")}
+        <ButtonSwapToggle />
+      </PanelSection>
+      <PaddlesSection />
+    </>
+  );
+
+  const general = (
     <>
       <PanelSection title="Vibration">
         <PanelSectionRow>
@@ -664,12 +697,6 @@ function Content() {
             onChange={(v: number) => write("vibration", v, VIBRATION_DELAY_MS)}
           />
         </PanelSectionRow>
-      </PanelSection>
-      <PanelSection title="Buttons">
-        {toggle("dpad_diagonal_lock", "D-pad diagonal lock")}
-        {toggle("left_stick_dpad_swap", "Swap left stick and D-pad")}
-        {toggle("layout_swapped", "Swap A↔B and X↔Y")}
-        <ButtonSwapToggle />
       </PanelSection>
       <PanelSection title="Controller">
         <PanelSectionRow>
@@ -706,7 +733,7 @@ function Content() {
     {
       id: "triggers",
       title: "Triggers",
-      icon: <FaSlidersH />,
+      icon: <TriggerIcon />,
       content: (
         <PanelSection>
           {toggle("quick_trigger_left", "LT quick trigger", "Needs the trigger switch on long travel")}
@@ -719,7 +746,7 @@ function Content() {
     {
       id: "sticks",
       title: "Sticks",
-      icon: <FaDotCircle />,
+      icon: <StickIcon />,
       content: (
         <PanelSection>
           {range("left_stick_inner", "left_stick_outer", "Left stick", "Dead zone", "Outer")}
@@ -727,8 +754,8 @@ function Content() {
         </PanelSection>
       ),
     },
-    { id: "paddles", title: "Paddles", icon: <FaHandPointer />, content: <PaddlesSection /> },
-    { id: "pad", title: "Pad", icon: <FaGamepad />, content: pad },
+    { id: "buttons", title: "Buttons", icon: <LuGamepad2 />, content: buttons },
+    { id: "general", title: "General", icon: <TbAdjustmentsHorizontal />, content: general },
   ];
 
   return <TabCarousel tabs={tabs} active={tab} onShow={(id) => { lastTab = id; setTab(id); }} />;

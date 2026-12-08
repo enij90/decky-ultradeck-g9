@@ -9,7 +9,7 @@ need for the Legion app or for the controller's own M shortcuts.
 Made for my [Armada port for the Legion Tab Gen 3](https://github.com/enij90/armada-tb321fu).
 **Experimental**: so far tested only on my own controller.
 
-Five tabs, switched with LB/RB: **Lights**, **Triggers**, **Sticks**, **Paddles** and **Pad**. The controller stores
+Five tabs, switched with LB/RB: **Lights**, **Triggers**, **Sticks**, **Buttons** and **General**. The controller stores
 every setting itself, so they stay when the plugin is gone. The plugin talks to it over its vendor
 HID interface (usage page `0xFF7A`); the controller must be in Android mode (blue light).
 
@@ -24,11 +24,12 @@ Everything here works with the controller's own firmware, as Lenovo ships it:
 - **Triggers**: quick trigger for LT and RT, and the start and end of each trigger's travel on one bar
   with two handles.
 - **Sticks**: inner dead zone and outer zone of each stick, also on one bar with two handles.
-- **Paddles**: which button each back paddle (L4, R4, L5, R5) copies, as in the Legion app. With the
-  patched firmware the paddles are buttons of their own: set them in Steam's controller settings and
-  leave them on Nothing here, or a paddle sends both.
-- **Pad**: grip vibration, d-pad diagonal lock, left stick ↔ d-pad swap, A↔B and X↔Y swap, the
-  firmware version and factory defaults.
+- **Buttons**: d-pad diagonal lock, left stick ↔ d-pad swap, A↔B and X↔Y swap, and which button
+  each back paddle (L4, R4, L5, R5) copies, as in the Legion app. With the patched firmware the
+  paddles are buttons of their own: set them in Steam's controller settings and leave them on Nothing
+  here, or a paddle sends both.
+- **General**: grip vibration (the pad buzzes briefly at the new level), the firmware version and
+  factory defaults.
 
 ## With the patched firmware
 
