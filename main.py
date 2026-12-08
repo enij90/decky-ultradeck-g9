@@ -11,6 +11,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "py_modules"))
 import buttonmap  # noqa: E402
 import g9gcm  # noqa: E402
 from ambilight import Ambilight  # noqa: E402
+import g9lights  # noqa: E402
 from g9lights import G9Lights  # noqa: E402
 
 LIGHT_MODES = ("untouched", "off", "static", "breathing", "rainbow", "ambilight")
@@ -24,7 +25,12 @@ DEFAULT_LIGHTS = {
     "vividness": 27,
     "smoothing": 75,
     "fps": 10,
+    # Legion button: "follow" the grips, its own "color", or "off".
+    "legion": "follow",
+    "legion_color": [255, 255, 255],
+    "legion_brightness": 100,
 }
+LEGION_MODES = ("follow", "color", "off")
 
 
 def _with_pad(work):
@@ -67,6 +73,24 @@ class Plugin:
         decky.logger.info("G9: factory defaults")
         return await asyncio.to_thread(_with_pad, work)
 
+    # ---- back paddles ----
+
+    @staticmethod
+    def _paddles(g9):
+        return {"connected": True, "paddles": g9.paddles(),
+                "targets": [{"code": c, "name": n} for c, n in g9gcm.TARGETS]}
+
+    async def get_paddles(self):
+        return await asyncio.to_thread(_with_pad, self._paddles)
+
+    async def set_paddle(self, paddle, target):
+        def work(g9):
+            g9.set_paddle(int(paddle), int(target))
+            return self._paddles(g9)
+
+        decky.logger.info("G9: paddle %s -> %#x", paddle, int(target))
+        return await asyncio.to_thread(_with_pad, work)
+
     # ---- Legion / M swap (InputPlumber) ----
 
     async def get_button_swap(self):
@@ -96,6 +120,8 @@ class Plugin:
         lights = {**DEFAULT_LIGHTS, **{k: v for k, v in stored.items() if k in DEFAULT_LIGHTS}}
         if lights["mode"] not in LIGHT_MODES:
             lights["mode"] = "untouched"
+        if lights["legion"] not in LEGION_MODES:
+            lights["legion"] = "follow"
         return lights
 
     def _save(self):
@@ -117,11 +143,25 @@ class Plugin:
     def _apply_zones(self, colors):
         self.leds.zones(colors, self.lights["brightness"], self.lights["per_led"])
 
+    def _legion_hsb(self):
+        lights = self.lights
+        if lights["legion"] == "off":
+            return [0, 0, 1]  # B 0 is stored as 1 anyway
+        if lights["legion"] == "color":
+            hue, saturation, value = g9lights.rgb_to_hsb(lights["legion_color"])
+            return [hue, saturation, max(1, g9lights.scale(lights["legion_brightness"], value))]
+        return None
+
     async def _apply_lights(self):
         lights = self.lights
         mode = lights["mode"]
+        self.leds.legion_hsb = self._legion_hsb()
         if mode != "ambilight" and self.ambilight.running:
             await self.ambilight.stop()
+        if mode in ("untouched", "ambilight") and self.leds.legion_hsb is not None:
+            # Ambilight and "not controlled" leave the button alone: give it its color once.
+            if not await asyncio.to_thread(self.leds.legion):
+                decky.logger.warning("G9 lights: %s", self.leds.last_error)
         if mode == "untouched":
             return
         if mode == "ambilight":
@@ -150,6 +190,8 @@ class Plugin:
                 self.lights[key] = value
         if self.lights["mode"] not in LIGHT_MODES:
             self.lights["mode"] = "untouched"
+        if self.lights["legion"] not in LEGION_MODES:
+            self.lights["legion"] = "follow"
         self._save()
         decky.logger.info("G9 lights: %s", changes)
         await self._apply_lights()

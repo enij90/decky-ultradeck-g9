@@ -4,7 +4,8 @@ Strip command (GCM 05 0C), one per strip, report-ID-less output report:
     05 0C 0C 01 <strip> H S B <effect> <speed> <b10> sum8
 strips 1 (left) and 2 (right); H is the hue scaled to a byte, S and B 0-100;
 effects 01 solid, 02 breathing, 04 rainbow, FF off. Byte 10 sets the rainbow's brightness.
-Legion button (GCM 05 08): 05 08 0A 01 C2 H S B 01 sum8, solid only.
+Legion button (GCM 05 08): 05 08 0A 01 C2 H S B 01 sum8, solid only. It follows the grips unless
+legion_hsb gives it a color of its own.
 
 Per-LED mode needs the per-LED firmware patch (github.com/enij90/legion-g9-firmware): a solid command
 on strip 0 whose speed byte is 0xE0 + channel sets that one LED. Any normal strip command leaves it.
@@ -30,6 +31,9 @@ PERLED_BASE = 0xE0
 PERLED_LEFT = (7, 8, 9, 10, 11)
 PERLED_RIGHT = (4, 3, 2, 1, 0)
 PERLED_CHANNELS = PERLED_LEFT + PERLED_RIGHT
+# The two halves of the Legion button, which the firmware keeps in step with channel 3.
+PERLED_LEGION = (5, 6)
+PERLED_LEGION_SOURCE = 3
 # Resend every LED this often even if unchanged, to recover after a reconnect.
 PERLED_REFRESH_S = 2.0
 # A LED this dim (percent) shows as a faint white: treat it as off and stretch the rest.
@@ -92,6 +96,8 @@ class G9Lights:
         self._sent = {}
         self._sent_at = 0.0
         self.last_error = None
+        # None: the Legion button follows the grips. Otherwise its own [H, S, B].
+        self.legion_hsb = None
 
     def close(self):
         with self._lock:
@@ -136,8 +142,14 @@ class G9Lights:
     def off(self):
         self._sent = {}
         packets = [strip_packet(s, [0, 0, 0], OFF) for s in STRIPS]
-        packets.append(key_packet([0, 0, 1]))
+        packets.append(key_packet(self.legion_hsb or [0, 0, 1]))
         return self._send(packets)
+
+    def legion(self):
+        """Write the Legion button's own color, if it has one."""
+        if self.legion_hsb is None:
+            return True
+        return self._send([key_packet(self.legion_hsb)])
 
     def effect(self, mode, color, brightness, speed, legion_button=True):
         """mode: static, breathing or rainbow. brightness and speed in percent."""
@@ -148,7 +160,9 @@ class G9Lights:
             strip_packet(s, hsb, EFFECTS[mode], percent_to_byte(speed), percent_to_byte(brightness))
             for s in STRIPS
         ]
-        if legion_button:
+        if self.legion_hsb is not None:
+            packets.append(key_packet(self.legion_hsb))
+        elif legion_button:
             # The button only does a solid color: it keeps the effect's base color.
             packets.append(key_packet([hue, saturation, max(1, hsb[2])]))
         return self._send(packets)
@@ -165,7 +179,7 @@ class G9Lights:
                 hue, saturation, value = rgb_to_hsb(color)
                 hsb = [hue, saturation, scale(brightness, value)]
                 packets.append(strip_packet(strip, hsb, SOLID))
-                if strip == 2:
+                if strip == 2 and self.legion_hsb is None:
                     packets.append(key_packet([hue, saturation, max(1, hsb[2])]))
             return self._send(packets)
 
@@ -179,7 +193,11 @@ class G9Lights:
                 changed.append((channel, hsb))
         if not changed:
             return True
-        if not self._send([perled_packet(c, hsb) for c, hsb in changed]):
+        packets = [perled_packet(c, hsb) for c, hsb in changed]
+        if self.legion_hsb is not None and any(c == PERLED_LEGION_SOURCE for c, _ in changed):
+            # The firmware copies channel 3 onto the Legion button: paint it over again.
+            packets += [perled_packet(c, self.legion_hsb) for c in PERLED_LEGION]
+        if not self._send(packets):
             return False
         for channel, hsb in changed:
             self._sent[channel] = hsb

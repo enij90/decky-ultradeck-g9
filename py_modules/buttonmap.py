@@ -47,14 +47,23 @@ def swapped_map(system):
     return MARKER + out
 
 
+def _has_marker(text):
+    first = text.split("\n", 1)[0] + "\n"
+    return first in (MARKER,) + OLD_MARKERS or (
+        first.startswith("# Written by the ") and "Legion and M swapped" in first)
+
+
 def _is_ours(text):
-    """Our file, or the same swap without the marker (made by hand before the plugin had it)."""
+    """Our file (any version of the marker), or the same swap without it (made by hand)."""
     if text is None:
         return False
-    if text.startswith((MARKER,) + OLD_MARKERS):
+    if _has_marker(text):
         return True
     system = _read(SYSTEM_MAP)
-    return system is not None and text == swapped_map(system)[len(MARKER):]
+    try:
+        return system is not None and text == swapped_map(system)[len(MARKER):]
+    except ButtonMapError:
+        return False
 
 
 def is_swapped():
@@ -96,7 +105,7 @@ def set_swapped(on):
 def refresh():
     """After a system update the copy may be older than the system map: rebuild it."""
     current = _read(OVERRIDE)
-    if current is None or not current.startswith((MARKER,) + OLD_MARKERS):
+    if current is None or not _has_marker(current):
         return False
     system = _read(SYSTEM_MAP)
     if system is None:

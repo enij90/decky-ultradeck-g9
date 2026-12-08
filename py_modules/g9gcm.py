@@ -47,6 +47,24 @@ VIBRATION_LEVELS = [0, 25, 50, 75, 100]
 LAYOUT_STANDARD = 0x10
 LAYOUT_SWAPPED = 0x04
 
+# Back paddles (command 1F / 53): index -> name
+PADDLES = {1: "L4", 2: "R4", 3: "L5", 4: "R5"}
+MACRO = 0xFF
+MACRO_MAX_EVENTS = 11
+MACRO_MAX_MS = 4095
+LEGION_KEY = 0xC2
+# Buttons a paddle (or a macro step) can press: code -> name. The firmware takes only buttons the
+# controller has; anything else is stored as A.
+TARGETS = [
+    (0xB4, "A"), (0xB5, "B"), (0xB7, "X"), (0xB8, "Y"),
+    (0xBA, "LB"), (0xBB, "RB"), (0xBE, "LT"), (0xBF, "RT"),
+    (0xC0, "L3"), (0xC1, "R3"), (0xBC, "View"), (0xBD, "Menu"), (0xC2, "Legion"),
+    (0xB0, "D-pad up"), (0xB1, "D-pad down"), (0xB2, "D-pad left"), (0xB3, "D-pad right"),
+    (0xF1, "Left stick up"), (0xF5, "Left stick down"), (0xEF, "Left stick left"), (0xF3, "Left stick right"),
+    (0xF9, "Right stick up"), (0xFD, "Right stick down"), (0xF7, "Right stick left"), (0xFB, "Right stick right"),
+]
+TARGET_NAMES = dict(TARGETS)
+
 FACTORY = {
     **{key: value for key, value in DEADZONES.values()},
     "quick_trigger_left": False,
@@ -224,6 +242,116 @@ class G9:
         if (got := self.get_layout()) != value:
             raise G9Error(f"layout: wrote {value:#x}, read back {got:#x}")
 
+    # ---- back paddles (1F): what button each one copies ----
+    #   read     1F 00 <paddle> 00 00 sum8  ->  1F 00 <paddle> <target> <extra> sum8 (no length byte)
+    #   assign   1F 01 <paddle> <target> 00 sum8 (echoed)
+    #   unassign 1F 02 <paddle> 00 00 sum8 (echoed)
+    # <target> 00 = nothing, FF = macro. The firmware stores codes it does not have as A.
+
+    def _paddle_request(self, op, paddle, target=0):
+        body = [0x1F, op, paddle, target, 0x00]
+        body.append(sum8(body))
+        accept = lambda p: len(p) >= 6 and p[0] == 0x1F and p[1] == op and p[2] == paddle
+        return self.request(body, accept)
+
+    def get_paddle(self, paddle):
+        p = self._paddle_request(0x00, paddle)
+        return MACRO if MACRO in (p[3], p[4]) else p[3]
+
+    def set_paddle(self, paddle, target):
+        """target: a code from TARGETS, or 0 to unassign. A macro on the paddle is deleted first."""
+        if paddle not in PADDLES:
+            raise G9Error(f"no paddle {paddle}")
+        if target and target not in TARGET_NAMES:
+            raise G9Error(f"paddle {paddle}: unknown target {target:#x}")
+        if self.get_paddle(paddle) == MACRO or self.get_macro(paddle)["events"]:
+            self.delete_macro(paddle)
+        if target:
+            self._paddle_request(0x01, paddle, target)
+        else:
+            self._paddle_request(0x02, paddle)
+        if (got := self.get_paddle(paddle)) != target:
+            raise G9Error(f"paddle {paddle}: wrote {target:#x}, read back {got:#x}")
+
+    # ---- macros on the paddles (53) ----
+    #   settings  read 53 FD 06 <p> 00 sum8 -> 53 FD 0B <p> 00 <mode> <loop> <pause hi> <pause lo> 00 sum8
+    #             write 53 FD 0B <p> 01 <mode> <loop> <pause hi> <pause lo> 00 sum8 (erases the events!)
+    #   events    read 53 FE 06 <p> 00 sum8 -> 53 00 <len> <p> <events> sum8
+    #             write 53 00 <len> <p> <events> sum8, at most 11 events of 5 bytes:
+    #             <pause after the previous key, ms BE16> <target> <held, ms BE16>
+    #   delete    53 FC 05 <p> sum8
+    # Saving events turns the paddle into a macro by itself (1F reads FF).
+
+    @staticmethod
+    def _macro_accept(sub, paddle):
+        def accept(p):
+            if len(p) < 5 or p[0] != 0x53 or p[1] != sub or p[3] != paddle:
+                return False
+            n = p[2]
+            return 5 <= n <= len(p) and p[n - 1] == sum8(p[: n - 1])
+        return accept
+
+    def get_macro(self, paddle):
+        body = [0x53, 0xFD, 0x06, paddle, 0x00]
+        p = self.request(body + [sum8(body)], self._macro_accept(0xFD, paddle))
+        settings = {"hold": p[5] == 1, "loop": p[6] == 1, "loop_pause": (p[7] << 8) | p[8]}
+        body = [0x53, 0xFE, 0x06, paddle, 0x00]
+        p = self.request(body + [sum8(body)], self._macro_accept(0x00, paddle))
+        data = p[4 : p[2] - 1]
+        events = []
+        for i in range(0, len(data) - len(data) % 5, 5):
+            e = data[i : i + 5]
+            events.append({"pause": (e[0] << 8) | e[1], "key": e[2], "hold": (e[3] << 8) | e[4]})
+        return {**settings, "events": events}
+
+    def delete_macro(self, paddle):
+        body = [0x53, 0xFC, 0x05, paddle]
+        self.request(body + [sum8(body)], self._macro_accept(0xFC, paddle))
+
+    def set_macro(self, paddle, events, hold=False, loop=False, loop_pause=0):
+        """events: [{"pause": ms, "key": code, "hold": ms}], 1 to 11 of them."""
+        if paddle not in PADDLES:
+            raise G9Error(f"no paddle {paddle}")
+        if not 1 <= len(events) <= MACRO_MAX_EVENTS:
+            raise G9Error(f"a macro takes 1 to {MACRO_MAX_EVENTS} events")
+        clean = []
+        for i, e in enumerate(events):
+            key, pause, held = int(e["key"]), int(e.get("pause", 0)), int(e.get("hold", 100))
+            if key not in TARGET_NAMES:
+                raise G9Error(f"macro: unknown key {key:#x}")
+            pause = 0 if i == 0 else max(0, min(MACRO_MAX_MS, pause))
+            held = max(1, min(MACRO_MAX_MS, held))
+            clean.append({"pause": pause, "key": key, "hold": held})
+        loop_pause = max(0, min(0xFFFF, int(loop_pause)))
+        # Settings first: writing them erases the events.
+        body = [0x53, 0xFD, 0x0B, paddle, 0x01, 1 if hold else 0, 1 if loop else 0,
+                loop_pause >> 8, loop_pause & 0xFF, 0x00]
+        self.request(body + [sum8(body)], self._macro_accept(0xFD, paddle))
+        data = []
+        for e in clean:
+            data += [e["pause"] >> 8, e["pause"] & 0xFF, e["key"], e["hold"] >> 8, e["hold"] & 0xFF]
+        body = [0x53, 0x00, 5 + len(data), paddle] + data
+        self.request(body + [sum8(body)], self._macro_accept(0x00, paddle))
+        got = self.get_macro(paddle)
+        if got["events"] != clean or got["hold"] != bool(hold) or got["loop"] != bool(loop):
+            raise G9Error(f"macro on paddle {paddle}: read back differs")
+
+    def paddles(self):
+        out = {}
+        for paddle, name in PADDLES.items():
+            target = self.get_paddle(paddle)
+            macro = self.get_macro(paddle)
+            out[name] = {"paddle": paddle, "target": target,
+                         "macro": macro if (target == MACRO or macro["events"]) else None}
+        return out
+
+    # ---- Legion button LED (05 08), read only here: g9lights writes it ----
+
+    def get_legion_led(self):
+        body = [0x05, 0x08, 0x06, 0x00, LEGION_KEY]
+        p = self.request(body + [sum8(body)], self._standard(0x05, 0x08))
+        return list(p[5:8])
+
     # ---- everything at once ----
 
     def state(self):
@@ -269,7 +397,8 @@ class G9:
 def main(argv):
     if len(argv) >= 1 and argv[0] == "dump":
         with G9() as g9:
-            print(json.dumps(g9.state(), indent=2))
+            print(json.dumps({**g9.state(), "paddles": g9.paddles(), "legion_led": g9.get_legion_led()},
+                             indent=2))
     elif len(argv) == 3 and argv[0] == "set":
         value = {"on": 1, "off": 0, "true": 1, "false": 0}.get(argv[2].lower(), argv[2])
         with G9() as g9:

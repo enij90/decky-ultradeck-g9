@@ -13,7 +13,7 @@ import {
 } from "@decky/ui";
 import { callable, definePlugin, toaster } from "@decky/api";
 import { ReactElement, useCallback, useEffect, useRef, useState } from "react";
-import { FaDotCircle, FaGamepad, FaLightbulb, FaSlidersH } from "react-icons/fa";
+import { FaDotCircle, FaGamepad, FaHandPointer, FaLightbulb, FaSlidersH } from "react-icons/fa";
 
 type State = {
   connected: boolean;
@@ -49,6 +49,9 @@ type Lights = {
   vividness: number;
   smoothing: number;
   fps: number;
+  legion: "follow" | "color" | "off";
+  legion_color: [number, number, number];
+  legion_brightness: number;
   ambilight_status?: string;
   error?: string | null;
 };
@@ -80,6 +83,82 @@ function ButtonSwapToggle() {
         }}
       />
     </PanelSectionRow>
+  );
+}
+
+type Paddle = { paddle: number; target: number };
+type Paddles = {
+  connected: boolean;
+  error?: string;
+  paddles?: Record<string, Paddle>;
+  targets?: { code: number; name: string }[];
+};
+
+const getPaddles = callable<[], Paddles>("get_paddles");
+const setPaddle = callable<[paddle: number, target: number], Paddles>("set_paddle");
+
+const PADDLE_NAMES: Record<string, string> = {
+  L4: "Left top paddle (L4)",
+  R4: "Right top paddle (R4)",
+  L5: "Left bottom paddle (L5)",
+  R5: "Right bottom paddle (R5)",
+};
+const UNMAPPED = 0;
+const MACRO = 0xff;
+
+function PaddlesSection() {
+  const [state, setState] = useState<Paddles | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const apply = (next: Paddles) => {
+    if (next.error) toaster.toast({ title: "UltraDeck G9", body: next.error });
+    setState((s) => (next.connected ? next : s && next.error ? { ...s, error: next.error } : next));
+  };
+
+  useEffect(() => {
+    getPaddles().then(apply);
+  }, []);
+
+  if (!state) return <PanelSection><PanelSectionRow>Reading the paddles…</PanelSectionRow></PanelSection>;
+  if (!state.paddles || !state.targets) {
+    return (
+      <PanelSection>
+        <PanelSectionRow>Paddles: {state.error ?? "controller not found"}</PanelSectionRow>
+      </PanelSection>
+    );
+  }
+  const keys = state.targets.map((t) => ({ data: t.code, label: t.name }));
+
+  const options = [{ data: UNMAPPED, label: "Nothing (own button)" }, ...keys];
+  // A macro recorded with the Legion app shows as such; choosing anything else replaces it.
+  const withMacro = [...options, { data: MACRO, label: "Macro (Legion app)" }];
+
+  return (
+    <PanelSection>
+      <PanelSectionRow>
+        Use this if you have the stock firmware. If you have the custom firmware, the paddles are
+        buttons of their own (L4, R4, L5, R5): set them in Steam's controller settings and leave them
+        on Nothing here.
+      </PanelSectionRow>
+      {Object.entries(state.paddles).map(([name, p]) => (
+        <div key={name}>
+          <PanelSectionRow>
+            <DropdownItem
+              label={PADDLE_NAMES[name] ?? name}
+              rgOptions={p.target === MACRO ? withMacro : options}
+              selectedOption={p.target}
+              disabled={busy}
+              onChange={async (o: { data: number }) => {
+                if (o.data === p.target) return;
+                setBusy(true);
+                apply(await setPaddle(p.paddle, o.data));
+                setBusy(false);
+              }}
+            />
+          </PanelSectionRow>
+        </div>
+      ))}
+    </PanelSection>
   );
 }
 
@@ -364,6 +443,7 @@ function LightsSection() {
           />
         </PanelSectionRow>
       )}
+      <LegionButtonLight lights={lights} change={change} />
       {mode === "ambilight" && (
         <>
           <PanelSectionRow>
@@ -410,6 +490,72 @@ function LightsSection() {
         </>
       )}
     </PanelSection>
+  );
+}
+
+const LEGION_MODES: { data: Lights["legion"]; label: string }[] = [
+  { data: "follow", label: "Same as the grips" },
+  { data: "color", label: "Its own color" },
+  { data: "off", label: "Off" },
+];
+
+function LegionButtonLight({ lights, change }: { lights: Lights; change: (c: Partial<Lights>, delay?: number) => void }) {
+  const [hs, setHs] = useState<[number, number]>(rgbToHs(lights.legion_color));
+  const swatch = `rgb(${hsvToRgb(hs[0], hs[1]).join(",")})`;
+  return (
+    <>
+      <PanelSectionRow>
+        <DropdownItem
+          label="Legion button light"
+          rgOptions={LEGION_MODES}
+          selectedOption={lights.legion}
+          onChange={(o: { data: Lights["legion"] }) => change({ legion: o.data })}
+        />
+      </PanelSectionRow>
+      {lights.legion === "color" && (
+        <>
+          <PanelSectionRow>
+            <SliderField
+              label="Legion button color"
+              description={<div style={{ height: 10, borderRadius: 4, background: swatch }} />}
+              value={hs[0]}
+              min={0}
+              max={359}
+              step={1}
+              onChange={(h: number) => {
+                setHs([h, hs[1]]);
+                change({ legion_color: hsvToRgb(h, hs[1]) }, WRITE_DELAY_MS);
+              }}
+            />
+          </PanelSectionRow>
+          <PanelSectionRow>
+            <SliderField
+              label="Legion button saturation"
+              value={hs[1]}
+              min={0}
+              max={100}
+              step={1}
+              showValue
+              onChange={(v: number) => {
+                setHs([hs[0], v]);
+                change({ legion_color: hsvToRgb(hs[0], v) }, WRITE_DELAY_MS);
+              }}
+            />
+          </PanelSectionRow>
+          <PanelSectionRow>
+            <SliderField
+              label="Legion button brightness"
+              value={lights.legion_brightness}
+              min={1}
+              max={100}
+              step={1}
+              showValue
+              onChange={(v: number) => change({ legion_brightness: v }, WRITE_DELAY_MS)}
+            />
+          </PanelSectionRow>
+        </>
+      )}
+    </>
   );
 }
 
@@ -580,6 +726,7 @@ function Content() {
         </PanelSection>
       ),
     },
+    { id: "paddles", title: "Paddles", icon: <FaHandPointer />, content: <PaddlesSection /> },
     { id: "pad", title: "Pad", icon: <FaGamepad />, content: pad },
   ];
 
