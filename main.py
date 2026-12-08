@@ -20,7 +20,7 @@ DEFAULT_LIGHTS = {
     "color": [0, 160, 255],
     "brightness": 100,
     "speed": 50,
-    "per_led": True,
+    "per_led": False,
     "vividness": 27,
     "smoothing": 75,
     "fps": 10,
