@@ -19,6 +19,8 @@ def main():
         sys.exit("dist/index.js is missing: run `corepack pnpm run build` first")
     version = json.load(open("package.json"))["version"]
     modules = sorted(f"py_modules/{name}" for name in os.listdir("py_modules") if name.endswith(".py"))
+    # The firmware patches (our own bytes only; the Lenovo firmware is downloaded when needed).
+    modules += sorted(f"patches/{name}/edits.txt" for name in os.listdir("patches"))
     out = f"{FOLDER}-{version}.zip"
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
         for path in FILES + modules:

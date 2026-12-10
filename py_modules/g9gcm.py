@@ -50,7 +50,8 @@ LAYOUT_SWAPPED = 0x04
 # Back paddles (command 1F / 53): index -> name
 PADDLES = {1: "L4", 2: "R4", 3: "L5", 4: "R5"}
 MACRO = 0xFF
-MACRO_MAX_EVENTS = 11
+MACRO_MAX_EVENTS = 12  # the Legion app's macroMaxRecordEventCount for the G9
+MACRO_PACKAGE_EVENTS = 11  # events per packet (macroOnePackageEventCountMax): 5 + 5*11 = 60 bytes
 MACRO_MAX_MS = 4095
 LEGION_KEY = 0xC2
 # Buttons a paddle (or a macro step) can press: code -> name. The firmware takes only buttons the
@@ -287,9 +288,14 @@ class G9:
     # ---- macros on the paddles (53) ----
     #   settings  read 53 FD 06 <p> 00 sum8 -> 53 FD 0B <p> 00 <mode> <loop> <pause hi> <pause lo> 00 sum8
     #             write 53 FD 0B <p> 01 <mode> <loop> <pause hi> <pause lo> 00 sum8 (erases the events!)
-    #   events    read 53 FE 06 <p> 00 sum8 -> 53 00 <len> <p> <events> sum8
-    #             write 53 00 <len> <p> <events> sum8, at most 11 events of 5 bytes:
-    #             <pause after the previous key, ms BE16> <target> <held, ms BE16>
+    #   events    5 bytes each: <pause after the previous key, ms BE16> <target> <held, ms BE16>,
+    #             at most 12, at most 11 per packet. As the Legion app does (GcmBtnMacroUtil):
+    #             read  53 FE 06 <p> <index> sum8, index from 1 -> 53 <i> <len> <p> <events> sum8;
+    #                   i = 00: the only packet, 01, 02...: more follow (ask index + 1), FF: the last.
+    #                   Index 0 is never asked: on a macro of more than one packet it makes the
+    #                   controller restart.
+    #             write 53 <i> <len> <p> <events> sum8, i = 00 for a single packet, else 01, 02... and
+    #                   FF for the last; each is answered 53 <i> 06 <p> 00 sum8.
     #   delete    53 FC 05 <p> sum8
     # Saving events turns the paddle into a macro by itself (1F reads FF).
 
@@ -302,25 +308,42 @@ class G9:
             return 5 <= n <= len(p) and p[n - 1] == sum8(p[: n - 1])
         return accept
 
-    def get_macro(self, paddle):
+    def get_macro_settings(self, paddle):
         body = [0x53, 0xFD, 0x06, paddle, 0x00]
         p = self.request(body + [sum8(body)], self._macro_accept(0xFD, paddle))
-        settings = {"hold": p[5] == 1, "loop": p[6] == 1, "loop_pause": (p[7] << 8) | p[8]}
-        body = [0x53, 0xFE, 0x06, paddle, 0x00]
-        p = self.request(body + [sum8(body)], self._macro_accept(0x00, paddle))
-        data = p[4 : p[2] - 1]
+        return {"hold": p[5] == 1, "loop": p[6] == 1, "loop_pause": (p[7] << 8) | p[8]}
+
+    def get_macro_events(self, paddle):
+        def accept(p):
+            if len(p) < 5 or p[0] != 0x53 or p[3] != paddle or p[1] in (0xFB, 0xFC, 0xFD, 0xFE):
+                return False
+            n = p[2]
+            return 5 <= n <= len(p) and p[n - 1] == sum8(p[: n - 1])
+
+        data = []
+        for index in range(1, MACRO_MAX_EVENTS + 1):
+            body = [0x53, 0xFE, 0x06, paddle, index]
+            p = self.request(body + [sum8(body)], accept)
+            data += p[4 : p[2] - 1]
+            if p[1] in (0x00, 0xFF):
+                break
+        else:
+            raise G9Error(f"macro on paddle {paddle}: no last packet")
         events = []
         for i in range(0, len(data) - len(data) % 5, 5):
             e = data[i : i + 5]
             events.append({"pause": (e[0] << 8) | e[1], "key": e[2], "hold": (e[3] << 8) | e[4]})
-        return {**settings, "events": events}
+        return events
+
+    def get_macro(self, paddle):
+        return {**self.get_macro_settings(paddle), "events": self.get_macro_events(paddle)}
 
     def delete_macro(self, paddle):
         body = [0x53, 0xFC, 0x05, paddle]
         self.request(body + [sum8(body)], self._macro_accept(0xFC, paddle))
 
     def set_macro(self, paddle, events, hold=False, loop=False, loop_pause=0):
-        """events: [{"pause": ms, "key": code, "hold": ms}], 1 to 11 of them."""
+        """events: [{"pause": ms, "key": code, "hold": ms}], 1 to 12 of them."""
         if paddle not in PADDLES:
             raise G9Error(f"no paddle {paddle}")
         if not 1 <= len(events) <= MACRO_MAX_EVENTS:
@@ -338,22 +361,24 @@ class G9:
         body = [0x53, 0xFD, 0x0B, paddle, 0x01, 1 if hold else 0, 1 if loop else 0,
                 loop_pause >> 8, loop_pause & 0xFF, 0x00]
         self.request(body + [sum8(body)], self._macro_accept(0xFD, paddle))
-        data = []
-        for e in clean:
-            data += [e["pause"] >> 8, e["pause"] & 0xFF, e["key"], e["hold"] >> 8, e["hold"] & 0xFF]
-        body = [0x53, 0x00, 5 + len(data), paddle] + data
-        self.request(body + [sum8(body)], self._macro_accept(0x00, paddle))
+        chunks = [clean[i : i + MACRO_PACKAGE_EVENTS] for i in range(0, len(clean), MACRO_PACKAGE_EVENTS)]
+        for n, chunk in enumerate(chunks):
+            index = 0x00 if len(chunks) == 1 else 0xFF if n == len(chunks) - 1 else n + 1
+            data = []
+            for e in chunk:
+                data += [e["pause"] >> 8, e["pause"] & 0xFF, e["key"], e["hold"] >> 8, e["hold"] & 0xFF]
+            body = [0x53, index, 5 + len(data), paddle] + data
+            self.request(body + [sum8(body)], self._macro_accept(index, paddle))
         got = self.get_macro(paddle)
         if got["events"] != clean or got["hold"] != bool(hold) or got["loop"] != bool(loop):
             raise G9Error(f"macro on paddle {paddle}: read back differs")
 
     def paddles(self):
+        # Only what each paddle is set to: the macro steps are read on their own (get_macro), when
+        # they are shown.
         out = {}
         for paddle, name in PADDLES.items():
-            target = self.get_paddle(paddle)
-            macro = self.get_macro(paddle)
-            out[name] = {"paddle": paddle, "target": target,
-                         "macro": macro if (target == MACRO or macro["events"]) else None}
+            out[name] = {"paddle": paddle, "target": self.get_paddle(paddle)}
         return out
 
     # ---- Legion button LED (05 08), read only here: g9lights writes it ----

@@ -1,18 +1,21 @@
 import {
   ButtonItem,
   ConfirmModal,
+  DialogButton,
   DropdownItem,
   Field,
   Focusable,
   PanelSection,
   PanelSectionRow,
+  ModalRoot,
+  ProgressBarWithInfo,
   SliderField,
   ToggleField,
   showModal,
   staticClasses,
 } from "@decky/ui";
 import { callable, definePlugin, toaster } from "@decky/api";
-import { ReactElement, useCallback, useEffect, useRef, useState } from "react";
+import { CSSProperties, ReactElement, useCallback, useEffect, useRef, useState } from "react";
 import { FaGamepad, FaLightbulb } from "react-icons/fa";
 import { LuGamepad2 } from "react-icons/lu";
 import { TbAdjustmentsHorizontal } from "react-icons/tb";
@@ -56,7 +59,35 @@ type Lights = {
   legion_brightness: number;
   ambilight_status?: string;
   error?: string | null;
+  paused?: boolean;
+  firmware?: FwKind;
 };
+
+// "patched" (paddles + per-LED), "stock", or null when it cannot be told: then every option shows.
+type FwKind = "patched" | "stock" | null;
+let fwKindCache: Promise<FwKind> | null = null;
+
+function fetchFirmwareKind(): Promise<FwKind> {
+  fwKindCache ??= getFirmware()
+    .then((f): FwKind => (f.mode === "running" && f.patched !== null ? (f.patched ? "patched" : "stock") : null))
+    .catch(() => {
+      fwKindCache = null;
+      return null;
+    });
+  return fwKindCache;
+}
+
+function forgetFirmwareKind() {
+  fwKindCache = null;
+}
+
+function useFirmwareKind(): FwKind | undefined {
+  const [kind, setKind] = useState<FwKind | undefined>(undefined);
+  useEffect(() => {
+    fetchFirmwareKind().then(setKind);
+  }, []);
+  return kind;
+}
 
 const getButtonSwap = callable<[], { swapped: boolean; error: string | null }>("get_button_swap");
 const setButtonSwap = callable<[on: boolean], { swapped: boolean; error: string | null }>("set_button_swap");
@@ -64,15 +95,22 @@ const setButtonSwap = callable<[on: boolean], { swapped: boolean; error: string 
 function ButtonSwapToggle() {
   const [swapped, setSwapped] = useState<boolean | null>(null);
   const [busy, setBusy] = useState(false);
+  const stock = useFirmwareKind() === "stock";
   useEffect(() => {
     getButtonSwap().then((r) => setSwapped(r.swapped));
   }, []);
-  if (swapped === null) return null;
+  // With the stock firmware M is not a button of its own: the swap has nothing to swap. Still shown
+  // when it is on, so it can be turned off.
+  if (swapped === null || (stock && !swapped)) return null;
   return (
     <PanelSectionRow>
       <ToggleField
         label="Swap Legion and M"
-        description="Legion opens the Quick Access menu, M is the Steam button. The controller reconnects for a moment."
+        description={
+          stock
+            ? "Needs the patched firmware (General tab): with the stock firmware M is not a button of its own, so this has no effect."
+            : "Legion opens the Quick Access menu, M is the Steam button. The controller reconnects for a moment."
+        }
         checked={swapped}
         disabled={busy}
         onChange={async (on: boolean) => {
@@ -88,6 +126,8 @@ function ButtonSwapToggle() {
   );
 }
 
+type MacroStep = { pause: number; key: number; hold: number };
+type Macro = { hold: boolean; loop: boolean; loop_pause: number; events: MacroStep[]; unreadable?: boolean };
 type Paddle = { paddle: number; target: number };
 type Paddles = {
   connected: boolean;
@@ -98,17 +138,211 @@ type Paddles = {
 
 const getPaddles = callable<[], Paddles>("get_paddles");
 const setPaddle = callable<[paddle: number, target: number], Paddles>("set_paddle");
+const getMacro = callable<[paddle: number, force: boolean], { connected: boolean; error?: string; macro?: Macro; unreadable?: boolean }>("get_macro");
+const removeMacroStep = callable<[paddle: number, index: number], Paddles>("remove_macro_step");
+const setMacroOptions = callable<[paddle: number, hold: boolean, loop: boolean], Paddles>("set_macro_options");
 
 const PADDLE_NAMES: Record<string, string> = {
-  L4: "Left top paddle (L4)",
-  R4: "Right top paddle (R4)",
-  L5: "Left bottom paddle (L5)",
-  R5: "Right bottom paddle (R5)",
+  L4: "Left Top Paddle (L4)",
+  R4: "Right Top Paddle (R4)",
+  L5: "Left Bottom Paddle (L5)",
+  R5: "Right Bottom Paddle (R5)",
 };
 const UNMAPPED = 0;
+const MACRO_MAX_STEPS = 12; // the controller keeps at most 12 steps per macro (the Legion app's limit)
 const MACRO = 0xff;
 
+const BUTTON_LIKE: CSSProperties = {
+  padding: "12px 24px",
+  borderRadius: 4,
+  background: "#3d4450",
+  color: "#fff",
+  fontSize: 16,
+  textAlign: "center",
+  cursor: "pointer",
+};
+
+// Recording on the controller itself (stock firmware: M + paddle). Pressing the controller's buttons
+// must not act on this window, so nothing in it can take the gamepad focus and B does not close it:
+// Done and Cancel are touch only.
+function RecordModal({ closeModal, name, onDone }: { closeModal?: () => void; name: string; onDone: () => void }) {
+  return (
+    <ModalRoot bAllowFullSize bHideCloseIcon bDisableBackgroundDismiss onCancel={() => undefined} onEscKeypress={() => undefined}>
+      <div style={{ padding: "8px 4px", display: "flex", flexDirection: "column", gap: 18, minHeight: "50vh" }}>
+        <div style={{ fontSize: 24, fontWeight: "bold" }}>Recording a macro on {name}</div>
+        <ol style={{ fontSize: 18, lineHeight: 1.7, margin: 0, paddingLeft: 24 }}>
+          <li>On the controller, press M + {name}.</li>
+          <li>Press the buttons of the macro, with the pauses you want between them.</li>
+          <li>Press {name} again to stop, then tap Done.</li>
+        </ol>
+        <div style={{ fontSize: 14, opacity: 0.75 }}>
+          Up to {MACRO_MAX_STEPS} steps: past that the controller vibrates and stops recording. Each small stick movement
+          is a step, so a flick can take three or more and a rotation fills the macro. Extra steps can be removed
+          afterwards. The controller does not act on this window while it is open: use the touch screen.
+        </div>
+        <div style={{ marginTop: "auto", display: "flex", gap: 12 }}>
+          <div style={{ ...BUTTON_LIKE, flex: 1, background: "#1a9fff" }} onClick={() => { closeModal?.(); onDone(); }}>
+            Done
+          </div>
+          <div style={{ ...BUTTON_LIKE, flex: 1 }} onClick={() => closeModal?.()}>
+            Cancel
+          </div>
+        </div>
+      </div>
+    </ModalRoot>
+  );
+}
+
+function MacroModal({ closeModal, name, paddle, targets, onChanged }: {
+  closeModal?: () => void;
+  name: string;
+  paddle: number;
+  targets: { code: number; name: string }[];
+  onChanged: () => void;
+}) {
+  const [macro, setMacro] = useState<Macro | null | undefined>(undefined);
+  const [error, setError] = useState<string | undefined>();
+  const [busy, setBusy] = useState(false);
+  const keyName = (code: number) => targets.find((t) => t.code === code)?.name ?? `Key ${code}`;
+
+  const UNREADABLE: Macro = { hold: false, loop: false, loop_pause: 0, events: [], unreadable: true };
+  // The steps are asked for only when the paddle is set to a macro, and only here: a macro recorded
+  // past the step limit makes the controller restart when they are read.
+  // force: read even a macro that made the controller restart before (after a new recording, or when
+  // the user asks to try again).
+  const read = async (force = false) => {
+    const r = await getPaddles();
+    onChanged();
+    const p = r.paddles && Object.values(r.paddles).find((x) => x.paddle === paddle);
+    if (!p) {
+      setError(r.error ?? "Controller not found");
+      return;
+    }
+    setError(undefined);
+    if (p.target !== MACRO) {
+      setMacro(null);
+      return;
+    }
+    const m = await getMacro(paddle, force);
+    if (m.error) setError(m.error);
+    setMacro(m.macro ? (m.macro.events.length ? m.macro : null) : m.unreadable ? UNREADABLE : undefined);
+  };
+  useEffect(() => {
+    read();
+  }, []);
+
+  const options = async (hold: boolean, loop: boolean) => {
+    setBusy(true);
+    const r = await setMacroOptions(paddle, hold, loop);
+    if (r.error) setError(r.error);
+    await read();
+    setBusy(false);
+  };
+
+  const secs = (ms: number) => `${(ms / 1000).toFixed(ms < 1000 ? 2 : 1)} s`;
+  return (
+    <ModalRoot bAllowFullSize onCancel={() => closeModal?.()} onEscKeypress={() => closeModal?.()}>
+      <div style={{ padding: "8px 4px", display: "flex", flexDirection: "column", gap: 14 }}>
+        <div style={{ fontSize: 24, fontWeight: "bold" }}>Macro on {name}</div>
+        {error && <div style={{ color: "#ff7b6b" }}>{error}</div>}
+        {macro === undefined ? (
+          error ? null : <div>Reading the controller…</div>
+        ) : macro === null ? (
+          <div style={{ opacity: 0.8 }}>No macro on this paddle. Record one on the controller.</div>
+        ) : macro.unreadable ? (
+          <div style={{ color: "#ffb84d" }}>
+            The controller did not give back the steps of this macro, so they are not asked for again on their own. The
+            macro still works on the paddle. Read it again, record it again, or delete it.
+          </div>
+        ) : (
+          <div style={{ display: "flex", flexDirection: "column", gap: 2, maxHeight: "40vh", overflowY: "auto" }}>
+            {macro.events.map((e, i) => (
+              <div key={i}>
+                {i > 0 && <div style={{ fontSize: 13, opacity: 0.6, paddingLeft: 28 }}>wait {secs(e.pause)}</div>}
+                <Focusable
+                  style={{ display: "flex", gap: 12, fontSize: 16, alignItems: "center" }}
+                  flow-children="row"
+                >
+                  <span style={{ width: 16, opacity: 0.6 }}>{i + 1}</span>
+                  <span style={{ flex: 1 }}>{keyName(e.key)}</span>
+                  <span style={{ opacity: 0.7 }}>held {secs(e.hold)}</span>
+                  <DialogButton
+                    style={{ width: 40, minWidth: 40, height: 28, padding: 0 }}
+                    disabled={busy}
+                    onClick={async () => {
+                      setBusy(true);
+                      const r = await removeMacroStep(paddle, i);
+                      if (r.error) setError(r.error);
+                      await read();
+                      setBusy(false);
+                    }}
+                  >
+                    ✕
+                  </DialogButton>
+                </Focusable>
+              </div>
+            ))}
+          </div>
+        )}
+        {macro && !macro.unreadable && (
+          <>
+            <ToggleField
+              label="Hold"
+              description="The macro runs while the paddle is held."
+              checked={macro.hold}
+              disabled={busy}
+              onChange={(v: boolean) => options(v, macro.loop)}
+            />
+            <ToggleField
+              label="Loop"
+              description="The macro repeats."
+              checked={macro.loop}
+              disabled={busy}
+              onChange={(v: boolean) => options(macro.hold, v)}
+            />
+          </>
+        )}
+        <Focusable style={{ display: "flex", gap: 12, marginTop: 8 }} flow-children="row">
+          {(error || macro?.unreadable) && (
+            <DialogButton
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                setMacro(undefined);
+                setError(undefined);
+                await read(true);
+                setBusy(false);
+              }}
+            >
+              Read Again
+            </DialogButton>
+          )}
+          <DialogButton disabled={busy} onClick={() => showModal(<RecordModal name={name} onDone={() => read(true)} />)}>
+            {macro ? "Record Again" : "Record"}
+          </DialogButton>
+          {macro && (
+            <DialogButton
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                const r = await setPaddle(paddle, UNMAPPED);
+                setBusy(false);
+                onChanged();
+                if (r.error) setError(r.error);
+                else closeModal?.();
+              }}
+            >
+              Delete
+            </DialogButton>
+          )}
+        </Focusable>
+      </div>
+    </ModalRoot>
+  );
+}
+
 function PaddlesSection() {
+  const kind = useFirmwareKind();
   const [state, setState] = useState<Paddles | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -131,26 +365,41 @@ function PaddlesSection() {
   }
   const keys = state.targets.map((t) => ({ data: t.code, label: t.name }));
 
-  const options = [{ data: UNMAPPED, label: "Nothing (own button)" }, ...keys];
-  // A macro recorded with the Legion app shows as such; choosing anything else replaces it.
-  const withMacro = [...options, { data: MACRO, label: "Macro (Legion app)" }];
+  const options = [{ data: UNMAPPED, label: "Nothing (Own Button)" }, ...keys];
+  // Stock firmware: "Macro…" opens the macro window (steps, recording on the controller, Hold, Loop).
+  // Patched firmware: M no longer records, so a macro left from before only shows, to be replaced.
+  const withMacro = [...options, { data: MACRO, label: kind === "patched" ? "Macro (Legion App)" : "Macro…" }];
+  const reload = () => getPaddles().then(apply);
+  const entries = Object.entries(state.paddles);
+  // With the patched firmware the paddles are buttons of their own: the remap is only shown for a
+  // paddle that still has one, so it can be put back to Nothing.
+  const shown = kind === "patched" ? entries.filter(([, p]) => p.target !== UNMAPPED) : entries;
+  if (!shown.length) return null;
 
   return (
-    <PanelSection title="Back paddles">
+    <PanelSection title="Back Paddles">
       <PanelSectionRow>
-        Use this if you have the stock firmware. If you have the custom firmware, the paddles are
-        buttons of their own (L4, R4, L5, R5): set them in Steam's controller settings and leave them
-        on Nothing here.
+        {kind === "stock"
+          ? "Each paddle can act as another button of the controller."
+          : kind === "patched"
+            ? "Patched firmware: set the paddles in Steam's controller settings and put these back on Nothing."
+            : "For the stock firmware. With the patched one, set the paddles in Steam's controller settings and leave these on Nothing."}
       </PanelSectionRow>
-      {Object.entries(state.paddles).map(([name, p]) => (
+      {shown.map(([name, p]) => (
         <div key={name}>
           <PanelSectionRow>
             <DropdownItem
               label={PADDLE_NAMES[name] ?? name}
-              rgOptions={p.target === MACRO ? withMacro : options}
+              rgOptions={kind !== "patched" || p.target === MACRO ? withMacro : options}
               selectedOption={p.target}
               disabled={busy}
               onChange={async (o: { data: number }) => {
+                if (o.data === MACRO && kind !== "patched") {
+                  showModal(
+                    <MacroModal name={name} paddle={p.paddle} targets={state.targets!} onChanged={reload} />,
+                  );
+                  return;
+                }
                 if (o.data === p.target) return;
                 setBusy(true);
                 apply(await setPaddle(p.paddle, o.data));
@@ -171,12 +420,13 @@ const resumeLights = callable<[], void>("resume");
 
 declare const SteamClient: any;
 
+const QUICK_TRIGGER = "A light press counts as fully pressed. Needs the trigger switch on long travel.";
 const VIBRATION_LABELS = ["Off", "25%", "50%", "75%", "100%"];
 const WRITE_DELAY_MS = 500; // sliders write once they stop moving: the pad stores every write in flash
 const VIBRATION_DELAY_MS = 150; // five notches: short wait, so the buzz follows the slider
 
 const LIGHT_MODES: { data: Lights["mode"]; label: string }[] = [
-  { data: "untouched", label: "Not controlled" },
+  { data: "untouched", label: "Not Controlled" },
   { data: "ambilight", label: "Ambilight" },
   { data: "static", label: "Static" },
   { data: "breathing", label: "Breathing" },
@@ -209,25 +459,36 @@ function rgbToHs([r, g, b]: [number, number, number]): [number, number] {
   return [(h + 360) % 360, Math.round((d / max) * 100)];
 }
 
-const DIR_LEFT = 11;
-const DIR_RIGHT = 12;
+// Left/right on a slider, through Steam's own navigation hooks (onMoveLeft/onMoveRight, as the tab
+// header uses): Steam asks the slider before it moves the focus sideways, and up/down and B stay
+// entirely Steam's. Reading the raw direction events instead left the focus stuck on the slider.
+// Presses that follow each other quickly (the stick or D-pad held) count as fast.
+function useSideMoves(step: (dir: -1 | 1, fast: boolean) => void): any {
+  const last = useRef(0);
+  const move = (dir: -1 | 1) => {
+    const now = Date.now();
+    step(dir, now - last.current < 250);
+    last.current = now;
+    return true;
+  };
+  return { onMoveLeft: () => move(-1), onMoveRight: () => move(1) };
+}
 
 type RangeProps = {
   label: string;
   low: number;
   high: number;
-  lowName: string;
-  highName: string;
   onChange: (low: number, high: number, moved: "low" | "high") => void;
 };
 
 // One bar with two handles. Controller: left/right moves the highlighted handle, A switches handle.
 // Touch: drag the handle nearest to the finger.
-function RangeSlider({ label, low, high, lowName, highName, onChange }: RangeProps) {
+function RangeSlider({ label, low, high, onChange }: RangeProps) {
   const [active, setActive] = useState<"low" | "high">("low");
   const [focused, setFocused] = useState(false);
   const track = useRef<HTMLDivElement>(null);
   const dragging = useRef<"low" | "high" | null>(null);
+  const sideMoves = useSideMoves((dir, fast) => move(active, (active === "low" ? low : high) + dir * (fast ? 2 : 1)));
 
   const move = (which: "low" | "high", v: number) => {
     v = Math.round(v);
@@ -270,10 +531,10 @@ function RangeSlider({ label, low, high, lowName, highName, onChange }: RangePro
       description={
         <div style={{ display: "flex", justifyContent: "space-between" }}>
           <span style={{ color: focused && active === "low" ? "#fff" : undefined }}>
-            {lowName} {low}%
+            {low}%
           </span>
           <span style={{ color: focused && active === "high" ? "#fff" : undefined }}>
-            {highName} {high}%
+            {high}%
           </span>
         </div>
       }
@@ -285,15 +546,8 @@ function RangeSlider({ label, low, high, lowName, highName, onChange }: RangePro
         onGamepadFocus={() => setFocused(true)}
         onGamepadBlur={() => setFocused(false)}
         onOKButton={() => setActive((a) => (a === "low" ? "high" : "low"))}
-        onOKActionDescription={active === "low" ? `Select ${highName.toLowerCase()}` : `Select ${lowName.toLowerCase()}`}
-        onGamepadDirection={(evt) => {
-          const b = evt.detail.button;
-          if (b !== DIR_LEFT && b !== DIR_RIGHT) return;
-          evt.preventDefault();
-          evt.stopPropagation();
-          const step = (b === DIR_RIGHT ? 1 : -1) * (evt.detail.is_repeat ? 2 : 1);
-          move(active, (active === "low" ? low : high) + step);
-        }}
+        onOKActionDescription="Switch Handle"
+        {...sideMoves}
         style={{
           padding: "10px 10px",
           borderRadius: 4,
@@ -334,6 +588,92 @@ function RangeSlider({ label, low, high, lowName, highName, onChange }: RangePro
   );
 }
 
+const HUE_GRADIENT = "linear-gradient(90deg, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00)";
+const rgbCss = (c: [number, number, number]) => `rgb(${c.join(",")})`;
+
+type GradientProps = {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  background: string; // CSS background of the bar: it shows the colors the slider goes through
+  showValue?: boolean;
+  swatch?: string; // color shown next to the label
+  onChange: (value: number) => void;
+};
+
+// A slider whose bar shows the colors it picks. Controller: left/right moves it (faster when held).
+// Touch: drag along the bar.
+function GradientSlider({ label, value, min, max, background, showValue, swatch, onChange }: GradientProps) {
+  const [focused, setFocused] = useState(false);
+  const track = useRef<HTMLDivElement>(null);
+  const dragging = useRef(false);
+  const pct = ((value - min) / (max - min)) * 100;
+  const step = Math.max(1, Math.round((max - min) / 100));
+
+  const set = (v: number) => {
+    v = Math.max(min, Math.min(max, Math.round(v)));
+    if (v !== value) onChange(v);
+  };
+  const sideMoves = useSideMoves((dir, fast) => set(value + dir * step * (fast ? 3 : 1)));
+  const valueAt = (clientX: number) => {
+    const r = track.current!.getBoundingClientRect();
+    return min + ((clientX - r.left) / r.width) * (max - min);
+  };
+
+  return (
+    <Field
+      label={
+        <div style={{ display: "flex", width: "100%", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+          <span>{label}</span>
+          {swatch && <span style={{ width: 14, height: 14, borderRadius: "50%", background: swatch }} />}
+          {showValue && <span style={{ opacity: 0.7 }}>{value}</span>}
+        </div>
+      }
+      childrenLayout="below"
+      bottomSeparator="none"
+    >
+      <Focusable
+        noFocusRing
+        onGamepadFocus={() => setFocused(true)}
+        onGamepadBlur={() => setFocused(false)}
+        // Steam only focuses a Focusable that has an A action: without one the pad skipped the bar.
+        onOKButton={() => {}}
+        {...sideMoves}
+        style={{ padding: "10px 10px", borderRadius: 4, background: focused ? "rgba(255,255,255,.08)" : undefined }}
+      >
+        <div
+          ref={track}
+          style={{ position: "relative", height: 14, borderRadius: 7, background, touchAction: "none" }}
+          onPointerDown={(e) => {
+            dragging.current = true;
+            e.currentTarget.setPointerCapture(e.pointerId);
+            set(valueAt(e.clientX));
+          }}
+          onPointerMove={(e) => dragging.current && set(valueAt(e.clientX))}
+          onPointerUp={() => (dragging.current = false)}
+          onPointerCancel={() => (dragging.current = false)}
+        >
+          <div
+            style={{
+              position: "absolute",
+              left: `${pct}%`,
+              top: "50%",
+              width: focused ? 22 : 18,
+              height: focused ? 22 : 18,
+              transform: "translate(-50%, -50%)",
+              borderRadius: "50%",
+              border: "3px solid #fff",
+              boxShadow: focused ? "0 0 0 3px #1a9fff" : "0 0 0 1px rgba(0,0,0,.5), 0 1px 3px rgba(0,0,0,.6)",
+              boxSizing: "border-box",
+            }}
+          />
+        </div>
+      </Focusable>
+    </Field>
+  );
+}
+
 function LightsSection() {
   const [lights, setState] = useState<Lights | null>(null);
   const [hs, setHs] = useState<[number, number]>([0, 0]);
@@ -345,7 +685,7 @@ function LightsSection() {
       setState(l);
       setHs(rgbToHs(l.color));
     });
-    const poll = setInterval(() => getLights().then((l) => setState((s) => (s ? { ...s, ambilight_status: l.ambilight_status, error: l.error } : l))), 3000);
+    const poll = setInterval(() => getLights().then((l) => setState((s) => (s ? { ...s, ambilight_status: l.ambilight_status, error: l.error, paused: l.paused, firmware: l.firmware } : l))), 3000);
     return () => {
       clearInterval(poll);
       clearTimeout(timer.current);
@@ -366,9 +706,13 @@ function LightsSection() {
 
   if (!lights) return null;
   const mode = lights.mode;
-  const colorSwatch = `rgb(${hsvToRgb(hs[0], hs[1]).join(",")})`;
+  const pure = rgbCss(hsvToRgb(hs[0], 100));
+  const colorSwatch = rgbCss(hsvToRgb(hs[0], hs[1]));
+  // Brightness runs from black to the chosen color; with no single color (rainbow, ambilight) to white.
+  const brightTo = mode === "static" || mode === "breathing" ? colorSwatch : "#fff";
 
   return (
+    <>
     <PanelSection>
       <PanelSectionRow>
         <DropdownItem
@@ -378,6 +722,7 @@ function LightsSection() {
           onChange={(o: { data: Lights["mode"] }) => change({ mode: o.data })}
         />
       </PanelSectionRow>
+      {lights.paused && <PanelSectionRow>Paused while the controller firmware is updated.</PanelSectionRow>}
       {mode === "untouched" && (
         <PanelSectionRow>
           The lights are left as they are. Pick a mode to control them from here (turn off any other
@@ -388,65 +733,6 @@ function LightsSection() {
         <PanelSectionRow>{AMBILIGHT_STATUS[lights.ambilight_status ?? "idle"] ?? lights.ambilight_status}</PanelSectionRow>
       )}
       {lights.error && mode !== "untouched" && <PanelSectionRow>Lights: {lights.error}</PanelSectionRow>}
-      {(mode === "static" || mode === "breathing" || mode === "ambilight") && (
-        <>
-          <PanelSectionRow>
-            <SliderField
-              label={mode === "ambilight" ? "Color with no game" : "Color"}
-              description={<div style={{ height: 10, borderRadius: 4, background: colorSwatch }} />}
-              value={hs[0]}
-              min={0}
-              max={359}
-              step={1}
-              onChange={(h: number) => {
-                setHs([h, hs[1]]);
-                change({ color: hsvToRgb(h, hs[1]) }, WRITE_DELAY_MS);
-              }}
-            />
-          </PanelSectionRow>
-          <PanelSectionRow>
-            <SliderField
-              label="Saturation"
-              value={hs[1]}
-              min={0}
-              max={100}
-              step={1}
-              showValue
-              onChange={(s: number) => {
-                setHs([hs[0], s]);
-                change({ color: hsvToRgb(hs[0], s) }, WRITE_DELAY_MS);
-              }}
-            />
-          </PanelSectionRow>
-        </>
-      )}
-      {mode !== "untouched" && mode !== "off" && (
-        <PanelSectionRow>
-          <SliderField
-            label="Brightness"
-            value={lights.brightness}
-            min={1}
-            max={100}
-            step={1}
-            showValue
-            onChange={(v: number) => change({ brightness: v }, mode === "ambilight" ? 0 : WRITE_DELAY_MS)}
-          />
-        </PanelSectionRow>
-      )}
-      {(mode === "breathing" || mode === "rainbow") && (
-        <PanelSectionRow>
-          <SliderField
-            label="Speed"
-            value={lights.speed}
-            min={0}
-            max={100}
-            step={1}
-            showValue
-            onChange={(v: number) => change({ speed: v }, WRITE_DELAY_MS)}
-          />
-        </PanelSectionRow>
-      )}
-      <LegionButtonLight lights={lights} change={change} />
       {mode === "ambilight" && (
         <>
           <PanelSectionRow>
@@ -473,7 +759,7 @@ function LightsSection() {
           </PanelSectionRow>
           <PanelSectionRow>
             <SliderField
-              label="Updates per second"
+              label="Updates per Second"
               value={lights.fps}
               min={2}
               max={30}
@@ -482,34 +768,97 @@ function LightsSection() {
               onChange={(v: number) => change({ fps: v }, WRITE_DELAY_MS)}
             />
           </PanelSectionRow>
-          <PanelSectionRow>
+          {lights.firmware !== "stock" && <PanelSectionRow>
             <ToggleField
-              label="One color per LED"
+              label="One Color per LED"
               description="Needs the per-LED controller firmware. Off: one color per grip."
               checked={lights.per_led}
               onChange={(v: boolean) => change({ per_led: v })}
             />
+          </PanelSectionRow>}
+        </>
+      )}
+      {(mode === "static" || mode === "breathing" || mode === "ambilight") && (
+        <>
+          <PanelSectionRow>
+            <GradientSlider
+              label={mode === "ambilight" ? "Color When Not Capturing" : "Color"}
+              swatch={colorSwatch}
+              background={HUE_GRADIENT}
+              value={hs[0]}
+              min={0}
+              max={359}
+              onChange={(h: number) => {
+                setHs([h, hs[1]]);
+                change({ color: hsvToRgb(h, hs[1]) }, WRITE_DELAY_MS);
+              }}
+            />
+          </PanelSectionRow>
+          <PanelSectionRow>
+            <GradientSlider
+              label="Saturation"
+              background={`linear-gradient(90deg, #fff, ${pure})`}
+              value={hs[1]}
+              min={0}
+              max={100}
+              showValue
+              onChange={(s: number) => {
+                setHs([hs[0], s]);
+                change({ color: hsvToRgb(hs[0], s) }, WRITE_DELAY_MS);
+              }}
+            />
           </PanelSectionRow>
         </>
       )}
+      {mode !== "untouched" && mode !== "off" && (
+        <PanelSectionRow>
+          <GradientSlider
+            label="Brightness"
+            background={`linear-gradient(90deg, #000, ${brightTo})`}
+            value={lights.brightness}
+            min={1}
+            max={100}
+            showValue
+            onChange={(v: number) => change({ brightness: v }, mode === "ambilight" ? 0 : WRITE_DELAY_MS)}
+          />
+        </PanelSectionRow>
+      )}
+      {(mode === "breathing" || mode === "rainbow") && (
+        <PanelSectionRow>
+          <SliderField
+            label="Speed"
+            value={lights.speed}
+            min={0}
+            max={100}
+            step={1}
+            showValue
+            onChange={(v: number) => change({ speed: v }, WRITE_DELAY_MS)}
+          />
+        </PanelSectionRow>
+      )}
     </PanelSection>
+    <PanelSection title="Legion Button">
+      <LegionButtonLight lights={lights} change={change} />
+    </PanelSection>
+    </>
   );
 }
 
 const LEGION_MODES: { data: Lights["legion"]; label: string }[] = [
-  { data: "follow", label: "Same as the grips" },
-  { data: "color", label: "Its own color" },
+  { data: "follow", label: "Same as the Grips" },
+  { data: "color", label: "Its Own Color" },
   { data: "off", label: "Off" },
 ];
 
 function LegionButtonLight({ lights, change }: { lights: Lights; change: (c: Partial<Lights>, delay?: number) => void }) {
   const [hs, setHs] = useState<[number, number]>(rgbToHs(lights.legion_color));
-  const swatch = `rgb(${hsvToRgb(hs[0], hs[1]).join(",")})`;
+  const swatch = rgbCss(hsvToRgb(hs[0], hs[1]));
+  const pure = rgbCss(hsvToRgb(hs[0], 100));
   return (
     <>
       <PanelSectionRow>
         <DropdownItem
-          label="Legion button light"
+          label="Legion Button Light"
           rgOptions={LEGION_MODES}
           selectedOption={lights.legion}
           onChange={(o: { data: Lights["legion"] }) => change({ legion: o.data })}
@@ -518,13 +867,13 @@ function LegionButtonLight({ lights, change }: { lights: Lights; change: (c: Par
       {lights.legion === "color" && (
         <>
           <PanelSectionRow>
-            <SliderField
-              label="Legion button color"
-              description={<div style={{ height: 10, borderRadius: 4, background: swatch }} />}
+            <GradientSlider
+              label="Legion Button Color"
+              swatch={swatch}
+              background={HUE_GRADIENT}
               value={hs[0]}
               min={0}
               max={359}
-              step={1}
               onChange={(h: number) => {
                 setHs([h, hs[1]]);
                 change({ legion_color: hsvToRgb(h, hs[1]) }, WRITE_DELAY_MS);
@@ -532,12 +881,12 @@ function LegionButtonLight({ lights, change }: { lights: Lights; change: (c: Par
             />
           </PanelSectionRow>
           <PanelSectionRow>
-            <SliderField
-              label="Legion button saturation"
+            <GradientSlider
+              label="Legion Button Saturation"
+              background={`linear-gradient(90deg, #fff, ${pure})`}
               value={hs[1]}
               min={0}
               max={100}
-              step={1}
               showValue
               onChange={(v: number) => {
                 setHs([hs[0], v]);
@@ -546,12 +895,12 @@ function LegionButtonLight({ lights, change }: { lights: Lights; change: (c: Par
             />
           </PanelSectionRow>
           <PanelSectionRow>
-            <SliderField
-              label="Legion button brightness"
+            <GradientSlider
+              label="Legion Button Brightness"
+              background={`linear-gradient(90deg, #000, ${swatch})`}
               value={lights.legion_brightness}
               min={1}
               max={100}
-              step={1}
               showValue
               onChange={(v: number) => change({ legion_brightness: v }, WRITE_DELAY_MS)}
             />
@@ -559,6 +908,285 @@ function LegionButtonLight({ lights, change }: { lights: Lights; change: (c: Par
         </>
       )}
     </>
+  );
+}
+
+type FirmwareJob = {
+  active: boolean;
+  phase: string;
+  progress: number;
+  message: string;
+  error: string | null;
+  model: string | null;
+  target: "patched" | "stock" | null;
+  simulated: boolean;
+  blocks: number | null;
+};
+type Firmware = {
+  connected: boolean;
+  multiple: boolean;
+  model: "2025" | "2026" | null;
+  mode: "running" | "bootloader" | null;
+  pid: string | null;
+  patched: boolean | null;
+  hidraw: boolean;
+  inputplumber: { profile: boolean; buttons: boolean | null } | null;
+  flash_enabled: boolean;
+  job: FirmwareJob;
+  last_attempt: { model: string; target: "patched" | "stock" } | null;
+};
+type Target = "patched" | "stock";
+
+const getFirmware = callable<[], Firmware>("get_firmware");
+const installFirmware = callable<[model: string, target: Target], { job: FirmwareJob; error: string | null }>(
+  "install_firmware",
+);
+
+const EXPERIMENTAL = "Experimental, never tried on a controller";
+const TARGET_NAMES: Record<Target, string> = {
+  patched: "Patched Firmware",
+  stock: "Stock Lenovo Firmware",
+};
+
+function FlashModal({ closeModal, model, target }: { closeModal?: () => void; model: string; target: Target }) {
+  const [job, setJob] = useState<FirmwareJob | null>(null);
+  useEffect(() => {
+    let alive = true;
+    const poll = async () => {
+      try {
+        const f = await getFirmware();
+        if (alive) setJob(f.job);
+      } catch {
+        // keep the last state: the backend may be busy for a moment
+      }
+    };
+    poll();
+    const timer = setInterval(poll, 500);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, []);
+
+  const busy = !job || job.active;
+  const failed = job?.phase === "failed";
+  return (
+    <ModalRoot
+      bAllowFullSize
+      bHideCloseIcon
+      bDisableBackgroundDismiss
+      onCancel={() => !busy && closeModal?.()}
+      onEscKeypress={() => !busy && closeModal?.()}
+    >
+      <div style={{ padding: "8px 4px", display: "flex", flexDirection: "column", gap: 16, minHeight: "50vh" }}>
+        <div style={{ fontSize: 24, fontWeight: "bold" }}>
+          G9 {model}: {TARGET_NAMES[target]}
+          {model === "2026" && <div style={{ fontSize: 14, color: "#ffb84d" }}>{EXPERIMENTAL}</div>}
+        </div>
+        {busy && (
+          <div
+            style={{
+              padding: 16,
+              borderRadius: 6,
+              background: "rgba(220, 60, 40, .25)",
+              border: "1px solid rgba(255, 90, 60, .7)",
+              fontSize: 20,
+              fontWeight: "bold",
+            }}
+          >
+            Do not unplug the controller. Do not turn off the tablet.
+            <div style={{ fontSize: 14, fontWeight: "normal", marginTop: 6 }}>
+              The controller disappears for a few tens of seconds: use the touch screen.
+            </div>
+          </div>
+        )}
+        {job?.simulated && (
+          <div style={{ color: "#ffb84d" }}>Test mode: the controller is not written, the update is simulated.</div>
+        )}
+        <ProgressBarWithInfo
+          nProgress={(job?.progress ?? 0) * 100}
+          indeterminate={!job || (job.active && job.phase !== "flashing")}
+          sOperationText={job?.message || "Starting…"}
+        />
+        {!busy && (
+          <div style={{ fontSize: 18, color: failed ? "#ff7b6b" : "#7bd88f" }}>
+            {failed
+              ? `Not completed: ${job?.error}. If the controller stays without lights, it is waiting in its bootloader: open the plugin again to resume the update.`
+              : job?.message}
+          </div>
+        )}
+        <div style={{ marginTop: "auto" }}>
+          <DialogButton disabled={busy} onClick={() => closeModal?.()}>
+            {busy ? "Updating…" : "Close"}
+          </DialogButton>
+        </div>
+      </div>
+    </ModalRoot>
+  );
+}
+
+// Firmware status and update. In the General tab under its own title; on the "Controller not found"
+// screen without one, so an update interrupted in the bootloader can be resumed.
+function FirmwareSection({ title }: { title?: string }) {
+  const [fw, setFw] = useState<Firmware | null>(null);
+  const [risk, setRisk] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  const refresh = useCallback(async () => {
+    setBusy(true);
+    try {
+      setFw(await getFirmware());
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    refresh();
+  }, [refresh]);
+
+  if (!fw) return <PanelSection title={title}><PanelSectionRow>Looking for the controller…</PanelSectionRow></PanelSection>;
+
+  const model = fw.model;
+  const experimental = model === "2026";
+  const locked = experimental && !risk;
+  const canFlash = !!model && fw.hidraw && !fw.multiple && !fw.job.active;
+
+  const start = async (target: Target) => {
+    if (!model) return;
+    const r = await installFirmware(model, target);
+    if (r.error) {
+      toaster.toast({ title: "UltraDeck G9", body: r.error });
+      return;
+    }
+    const modal = showModal(<FlashModal model={model} target={target} />);
+    modal.ClosedPromise.then(() => {
+      forgetFirmwareKind();
+      refresh();
+    });
+  };
+
+  const confirm = (target: Target, resume = false) => {
+    if (!model) return;
+    showModal(
+      <ConfirmModal
+        strTitle={`${resume ? "Resume: " : ""}Install the ${TARGET_NAMES[target]}`}
+        bDestructiveWarning
+        strDescription={
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            {experimental && <div style={{ color: "#ffb84d", fontWeight: "bold" }}>G9 2026: {EXPERIMENTAL}.</div>}
+            <div>
+              The official firmware is downloaded from Lenovo and checked
+              {target === "patched" ? ", the patches are applied and the result is checked" : ""}. Then the
+              controller restarts into its bootloader and only the parts that change are rewritten.
+            </div>
+            <div>
+              During the update the lights and the controller settings are paused, and the controller disappears for a
+              few tens of seconds. Do not unplug it and do not turn off the tablet.
+            </div>
+            <div>
+              An interrupted update can be resumed from here, because the controller stays in its bootloader. But if
+              the controller no longer starts at all, neither this plugin nor the Legion app can recover it: that needs
+              the chip's download mode (MaskROM) and extra hardware.
+            </div>
+            {!fw.flash_enabled && <div style={{ color: "#ffb84d" }}>Test mode: the flash is simulated.</div>}
+          </div>
+        }
+        strOKButtonText="Install"
+        onOK={() => start(target)}
+      />,
+    );
+  };
+
+  const status = !fw.connected
+    ? "Controller not found. Connect it in Android mode (blue light)."
+    : fw.multiple
+      ? "More than one G9 is connected: leave only one."
+      : fw.mode === "bootloader"
+        ? `G9 ${model} waiting in its bootloader (${fw.pid})`
+        : `G9 ${model} (${fw.pid}) · ${
+            fw.patched === true ? "patched firmware" : fw.patched === false ? "stock firmware" : "firmware not recognised"
+          }`;
+
+  const ip = fw.inputplumber;
+  const ipNote =
+    fw.mode === "running" && ip && (!ip.profile || ip.buttons === false)
+      ? !ip.profile
+        ? `InputPlumber on this system has no profile for this controller (${fw.pid}): with the patched firmware the paddles and M do not reach Steam.`
+        : "InputPlumber's map for this controller has no entries for the paddles and M (BTN_TRIGGER_HAPPY1–3): with the patched firmware they do not reach Steam."
+      : null;
+
+  const resumeOrder: Target[] =
+    fw.last_attempt?.target === "stock" ? ["stock", "patched"] : ["patched", "stock"];
+
+  return (
+    <PanelSection title={title}>
+      <PanelSectionRow>{status}</PanelSectionRow>
+      {experimental && (
+        <PanelSectionRow>
+          <div style={{ color: "#ffb84d", fontWeight: "bold" }}>{EXPERIMENTAL}</div>
+        </PanelSectionRow>
+      )}
+      {!fw.flash_enabled && (
+        <PanelSectionRow>
+          <div style={{ color: "#ffb84d" }}>
+            Test mode: everything runs up to the flash, which is simulated. The controller is not written.
+          </div>
+        </PanelSectionRow>
+      )}
+      {fw.mode === "bootloader" && (
+        <PanelSectionRow>
+          <div style={{ color: "#ff7b6b" }}>
+            A firmware update was interrupted. The controller is waiting in its bootloader: install a firmware again to
+            bring it back.
+            {fw.last_attempt && ` The last attempt was the ${fw.last_attempt.target === "patched" ? "patched" : "stock"} firmware.`}
+          </div>
+        </PanelSectionRow>
+      )}
+      {fw.connected && !fw.multiple && !fw.hidraw && (
+        <PanelSectionRow>
+          The controller is on USB but its {fw.mode === "bootloader" ? "bootloader" : "vendor"} interface did not
+          show up as a hidraw device: it cannot be updated from here.
+        </PanelSectionRow>
+      )}
+      {ipNote && <PanelSectionRow>{ipNote}</PanelSectionRow>}
+      {experimental && (
+        <PanelSectionRow>
+          <ToggleField label="I Understand the Risk" checked={risk} onChange={setRisk} />
+        </PanelSectionRow>
+      )}
+      {fw.mode === "bootloader"
+        ? resumeOrder.map((target) => (
+            <PanelSectionRow key={target}>
+              <ButtonItem layout="below" disabled={!canFlash || locked} onClick={() => confirm(target, true)}>
+                Resume: {target === "patched" ? "Patched Firmware" : "Stock Firmware"}
+              </ButtonItem>
+            </PanelSectionRow>
+          ))
+        : (["patched", "stock"] as Target[])
+            .filter((target) => (target === "patched" ? fw.patched !== true : fw.patched !== false))
+            .map((target) => (
+            <PanelSectionRow key={target}>
+              <ButtonItem layout="below" disabled={!canFlash || locked} onClick={() => confirm(target)}>
+                {target === "patched" ? "Install Patched Firmware" : "Back to Stock Firmware"}
+              </ButtonItem>
+            </PanelSectionRow>
+          ))}
+      {/* A running pad is found when the panel opens; this is for one being plugged in or in its bootloader. */}
+      {fw.mode !== "running" && (
+        <PanelSectionRow>
+          <ButtonItem layout="below" onClick={refresh} disabled={busy}>
+            Look Again
+          </ButtonItem>
+        </PanelSectionRow>
+      )}
+      <PanelSectionRow>
+        <div style={{ fontSize: 12, opacity: 0.8 }}>
+          Patched firmware: the back paddles and M become buttons of their own, and each grip LED gets its own
+          color.
+        </div>
+      </PanelSectionRow>
+    </PanelSection>
   );
 }
 
@@ -636,21 +1264,21 @@ function Content() {
         </PanelSectionRow>
         <PanelSectionRow>
           <ButtonItem layout="below" onClick={refresh} disabled={busy}>
-            Try again
+            Try Again
           </ButtonItem>
         </PanelSectionRow>
+        {/* An interrupted update leaves the pad in its bootloader: it can be resumed from here. */}
+        <FirmwareSection />
       </PanelSection>
     );
   }
 
-  const range = (lowKey: keyof State, highKey: keyof State, label: string, lowName: string, highName: string) => (
+  const range = (lowKey: keyof State, highKey: keyof State, label: string) => (
     <PanelSectionRow>
       <RangeSlider
         label={label}
         low={state[lowKey] as number}
         high={state[highKey] as number}
-        lowName={lowName}
-        highName={highName}
         onChange={(low, high, moved) =>
           moved === "low" ? write(lowKey, low, WRITE_DELAY_MS) : write(highKey, high, WRITE_DELAY_MS)
         }
@@ -671,13 +1299,13 @@ function Content() {
 
   const buttons = (
     <>
+      <PaddlesSection />
       <PanelSection>
-        {toggle("dpad_diagonal_lock", "D-pad diagonal lock")}
-        {toggle("left_stick_dpad_swap", "Swap left stick and D-pad")}
+        {toggle("dpad_diagonal_lock", "D-pad Diagonal Lock")}
+        {toggle("left_stick_dpad_swap", "Swap Left Stick and D-pad")}
         {toggle("layout_swapped", "Swap A↔B and X↔Y")}
         <ButtonSwapToggle />
       </PanelSection>
-      <PaddlesSection />
     </>
   );
 
@@ -686,7 +1314,7 @@ function Content() {
       <PanelSection title="Vibration">
         <PanelSectionRow>
           <SliderField
-            label="Grip vibration"
+            label="Grip Vibration"
             value={state.vibration ?? 3}
             min={0}
             max={4}
@@ -703,17 +1331,12 @@ function Content() {
           Firmware {state.firmware} · GCM {state.gcm}
         </PanelSectionRow>
         <PanelSectionRow>
-          <ButtonItem layout="below" onClick={refresh} disabled={busy}>
-            Read again
-          </ButtonItem>
-        </PanelSectionRow>
-        <PanelSectionRow>
           <ButtonItem
             layout="below"
             onClick={() =>
               showModal(
                 <ConfirmModal
-                  strTitle="Factory defaults"
+                  strTitle="Factory Defaults"
                   strDescription="Puts the vibration, trigger, stick and button settings back to their factory values. Lights and back buttons are not touched."
                   strOKButtonText="Reset"
                   onOK={async () => apply(await factoryDefaults())}
@@ -721,10 +1344,11 @@ function Content() {
               )
             }
           >
-            Factory defaults
+            Factory Defaults
           </ButtonItem>
         </PanelSectionRow>
       </PanelSection>
+      <FirmwareSection title="Firmware" />
     </>
   );
 
@@ -736,10 +1360,10 @@ function Content() {
       icon: <TriggerIcon />,
       content: (
         <PanelSection>
-          {toggle("quick_trigger_left", "LT quick trigger", "Needs the trigger switch on long travel")}
-          {toggle("quick_trigger_right", "RT quick trigger", "Needs the trigger switch on long travel")}
-          {range("left_trigger_start", "left_trigger_end", "LT travel", "Start", "End")}
-          {range("right_trigger_start", "right_trigger_end", "RT travel", "Start", "End")}
+          {toggle("quick_trigger_left", "LT Quick Trigger", QUICK_TRIGGER)}
+          {toggle("quick_trigger_right", "RT Quick Trigger", QUICK_TRIGGER)}
+          {range("left_trigger_start", "left_trigger_end", "LT Dead Zone")}
+          {range("right_trigger_start", "right_trigger_end", "RT Dead Zone")}
         </PanelSection>
       ),
     },
@@ -749,8 +1373,8 @@ function Content() {
       icon: <StickIcon />,
       content: (
         <PanelSection>
-          {range("left_stick_inner", "left_stick_outer", "Left stick", "Dead zone", "Outer")}
-          {range("right_stick_inner", "right_stick_outer", "Right stick", "Dead zone", "Outer")}
+          {range("left_stick_inner", "left_stick_outer", "Left Stick Dead Zone")}
+          {range("right_stick_inner", "right_stick_outer", "Right Stick Dead Zone")}
         </PanelSection>
       ),
     },

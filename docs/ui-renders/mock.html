@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>UltraDeck G9 mock</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: "Motiva Sans", "Segoe UI", Arial, sans-serif; color: #dcdedf; background: #0e1419; }
+  .qam { width: 360px; min-height: 820px; background: linear-gradient(180deg, #1b2129 0%, #14181e 100%); padding: 0 0 16px; }
+  .title { padding: 14px 16px 10px; font-size: 18px; font-weight: 600; letter-spacing: .02em; border-bottom: 1px solid rgba(255,255,255,.06); }
+  .tabs { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 8px 0 8px; }
+  .bump { font-size: 10px; font-weight: bold; padding: 1px 4px; border: 1px solid rgba(255,255,255,.45); border-radius: 3px; opacity: .8; margin: 0 6px; }
+  .nb { display: flex; align-items: center; padding: 6px 10px; opacity: .75; background: rgba(255,255,255,.08); font-size: 15px; }
+  .nb.l { border-radius: 0 2em 2em 0; } .nb.r { border-radius: 2em 0 0 2em; }
+  .cur svg, .nb svg { display: block; } .cur { flex: 1; display: flex; align-items: center; justify-content: center; gap: 8px; padding: 6px 12px; border-radius: 2em; background: rgba(255,255,255,.16); font-weight: bold; font-size: 15px; }
+  .section { padding: 4px 16px 6px; }
+  .stitle { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: #8b929a; font-weight: 600; margin: 12px 0 4px; }
+  .row { padding: 9px 0; border-bottom: 1px solid rgba(255,255,255,.07); font-size: 14px; line-height: 1.35; }
+  .row.text { color: #c4c8cc; }
+  .field { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+  .label { font-size: 15px; color: #fff; }
+  .desc { font-size: 12.5px; color: #8b929a; margin-top: 3px; line-height: 1.35; }
+  .toggle { flex: none; width: 42px; height: 22px; border-radius: 11px; background: #3d4450; position: relative; }
+  .toggle::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #c7d5e0; }
+  .toggle.on { background: #1a9fff; } .toggle.on::after { left: 23px; background: #fff; }
+  .btn { width: 100%; padding: 9px 12px; border-radius: 3px; text-align: center; background: #3d4450; color: #fff; font-size: 14px; }
+  .btn.focus { background: #fff; color: #0e141b; box-shadow: 0 0 0 2px #1a9fff; }
+  .btn.dis { opacity: .4; }
+  .dd { display: flex; justify-content: space-between; align-items: center; }
+  .ddv { background: #3d4450; padding: 6px 10px; border-radius: 3px; font-size: 13px; min-width: 120px; display: flex; justify-content: space-between; gap: 8px; }
+  .slider { height: 4px; background: #3d4450; border-radius: 2px; margin-top: 10px; position: relative; }
+  .slider i { position: absolute; left: 0; top: 0; height: 4px; background: #1a9fff; border-radius: 2px; }
+  .slider b { position: absolute; top: -6px; width: 16px; height: 16px; border-radius: 50%; background: #c7d5e0; transform: translateX(-50%); }
+  .amber { color: #ffb84d; } .red { color: #ff7b6b; } .green { color: #7bd88f; }
+  .bold { font-weight: bold; }
+  .small { font-size: 12px; opacity: .8; }
+  /* modal */
+  .screen { width: 1280px; height: 800px; position: relative; background: #0e1419 url() center/cover; overflow: hidden; }
+  .screen .ghost { position: absolute; inset: 0; background: radial-gradient(circle at 30% 30%, #2a3a4d, #0b0f14 70%); filter: blur(2px); }
+  .dim { position: absolute; inset: 0; background: rgba(0,0,0,.6); }
+  .modal { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 760px; background: linear-gradient(180deg, #2b313b, #1f242c); border-radius: 6px; box-shadow: 0 10px 40px rgba(0,0,0,.6); padding: 28px 32px; }
+  .modal.full { width: 1000px; min-height: 560px; display: flex; flex-direction: column; gap: 18px; }
+  .mtitle { font-size: 24px; font-weight: bold; color: #fff; margin-bottom: 14px; }
+  .mbody { font-size: 15px; line-height: 1.45; color: #c4c8cc; display: flex; flex-direction: column; gap: 10px; }
+  .mbtns { display: flex; gap: 12px; margin-top: 24px; }
+  .mbtns div { flex: 1; padding: 11px; text-align: center; border-radius: 3px; background: #3d4450; color: #fff; font-size: 15px; }
+  .mbtns .ok { background: #d94126; } .mbtns .ok.focus { box-shadow: 0 0 0 2px #fff; }
+  .warn { padding: 16px; border-radius: 6px; background: rgba(220,60,40,.25); border: 1px solid rgba(255,90,60,.7); font-size: 20px; font-weight: bold; color: #fff; }
+  .warn div { font-size: 14px; font-weight: normal; margin-top: 6px; }
+  .pb { height: 8px; background: #3d4450; border-radius: 4px; overflow: hidden; } .pb i { display: block; height: 100%; background: #1a9fff; }
+  .pbt { display: flex; justify-content: space-between; font-size: 14px; color: #c4c8cc; margin-top: 8px; }
+  .caption { position: absolute; left: 0; right: 0; bottom: 0; padding: 6px 12px; font-size: 12px; color: #8b929a; background: rgba(0,0,0,.4); }
+.grad { position: relative; height: 14px; border-radius: 7px; margin-top: 12px; }
+  .grad b { position: absolute; top: 50%; width: 18px; height: 18px; border-radius: 50%; border: 3px solid #fff; transform: translate(-50%, -50%); box-shadow: 0 0 0 1px rgba(0,0,0,.5); }
+  .grad b.f { width: 22px; height: 22px; box-shadow: 0 0 0 3px #1a9fff; }
+</style>
+</head>
+<body>
+<div id="out"></div>
+<script>
+const ICON = {"lights": "<svg stroke=\"currentColor\" fill=\"currentColor\" stroke-width=\"0\" viewBox=\"0 0 352 512\" height=\"1em\" width=\"1em\" xmlns=\"http://www.w3.org/2000/svg\"><path d=\"M96.06 454.35c.01 6.29 1.87 12.45 5.36 17.69l17.09 25.69a31.99 31.99 0 0 0 26.64 14.28h61.71a31.99 31.99 0 0 0 26.64-14.28l17.09-25.69a31.989 31.989 0 0 0 5.36-17.69l.04-38.35H96.01l.05 38.35zM0 176c0 44.37 16.45 84.85 43.56 115.78 16.52 18.85 42.36 58.23 52.21 91.45.04.26.07.52.11.78h160.24c.04-.26.07-.51.11-.78 9.85-33.22 35.69-72.6 52.21-91.45C335.55 260.85 352 220.37 352 176 352 78.61 272.91-.3 175.45 0 73.44.31 0 82.97 0 176zm176-80c-44.11 0-80 35.89-80 80 0 8.84-7.16 16-16 16s-16-7.16-16-16c0-61.76 50.24-112 112-112 8.84 0 16 7.16 16 16s-7.16 16-16 16z\"></path></svg>", "buttons": "<svg stroke=\"currentColor\" fill=\"none\" stroke-width=\"2\" viewBox=\"0 0 24 24\" stroke-linecap=\"round\" stroke-linejoin=\"round\" height=\"1em\" width=\"1em\" xmlns=\"http://www.w3.org/2000/svg\"><line x1=\"6\" x2=\"10\" y1=\"11\" y2=\"11\"></line><line x1=\"8\" x2=\"8\" y1=\"9\" y2=\"13\"></line><line x1=\"15\" x2=\"15.01\" y1=\"12\" y2=\"12\"></line><line x1=\"18\" x2=\"18.01\" y1=\"10\" y2=\"10\"></line><path d=\"M17.32 5H6.68a4 4 0 0 0-3.978 3.59c-.006.052-.01.101-.017.152C2.604 9.416 2 14.456 2 16a3 3 0 0 0 3 3c1 0 1.5-.5 2-1l1.414-1.414A2 2 0 0 1 9.828 16h4.344a2 2 0 0 1 1.414.586L17 18c.5.5 1 1 2 1a3 3 0 0 0 3-3c0-1.545-.604-6.584-.685-7.258-.007-.05-.011-.1-.017-.151A4 4 0 0 0 17.32 5z\"></path></svg>", "general": "<svg stroke=\"currentColor\" fill=\"none\" stroke-width=\"2\" viewBox=\"0 0 24 24\" stroke-linecap=\"round\" stroke-linejoin=\"round\" height=\"1em\" width=\"1em\" xmlns=\"http://www.w3.org/2000/svg\"><path d=\"M12 6a2 2 0 1 0 4 0a2 2 0 1 0 -4 0\"></path><path d=\"M4 6l8 0\"></path><path d=\"M16 6l4 0\"></path><path d=\"M6 12a2 2 0 1 0 4 0a2 2 0 1 0 -4 0\"></path><path d=\"M4 12l2 0\"></path><path d=\"M10 12l10 0\"></path><path d=\"M15 18a2 2 0 1 0 4 0a2 2 0 1 0 -4 0\"></path><path d=\"M4 18l11 0\"></path><path d=\"M19 18l1 0\"></path></svg>", "firmware": "<svg stroke=\"currentColor\" fill=\"none\" stroke-width=\"2\" viewBox=\"0 0 24 24\" stroke-linecap=\"round\" stroke-linejoin=\"round\" height=\"1em\" width=\"1em\" xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"16\" height=\"16\" x=\"4\" y=\"4\" rx=\"2\"></rect><rect width=\"6\" height=\"6\" x=\"9\" y=\"9\" rx=\"1\"></rect><path d=\"M15 2v2\"></path><path d=\"M15 20v2\"></path><path d=\"M2 15h2\"></path><path d=\"M2 9h2\"></path><path d=\"M20 15h2\"></path><path d=\"M20 9h2\"></path><path d=\"M9 2v2\"></path><path d=\"M9 20v2\"></path></svg>", "triggers": "<svg viewBox=\"0 0 24 24\" width=\"1em\" height=\"1em\" fill=\"currentColor\"><path d=\"M5.5 3h3.2v17H7a3 3 0 0 1-3-3V4.5A1.5 1.5 0 0 1 5.5 3z\"/><path d=\"M10 3h1.6c3.2 0 5.3 2.7 6.4 6.6l2.2 8.1c.4 1.2-.5 2.3-1.7 2.3H10z\"/></svg>", "sticks": "<svg viewBox=\"0 0 24 24\" width=\"1em\" height=\"1em\" fill=\"currentColor\"><path fill-rule=\"evenodd\" d=\"M13 2a5.5 5.5 0 1 1 0 11 5.5 5.5 0 0 1 0-11zm1.2 2.3a.9.9 0 0 0-.4 1.7 2.6 2.6 0 0 1 1.5 1.6.9.9 0 1 0 1.7-.6 4.4 4.4 0 0 0-2.5-2.6.9.9 0 0 0-.3-.1z\"/><path d=\"M10.3 12.2l1.7.9-2.3 4.4-1.7-.9z\"/><path d=\"M4 21.2c0-1.9 1.6-3.4 3.5-3.4h4.5c1.9 0 3.5 1.5 3.5 3.4v.3H4z\"/></svg>"};
+const TABS = ["lights", "triggers", "sticks", "buttons", "general"];
+const NAMES = { lights: "Lights", triggers: "Triggers", sticks: "Sticks", buttons: "Buttons", general: "General", firmware: "Firmware" };
+
+const row = (html, cls = "") => `<div class="row ${cls}">${html}</div>`;
+const text = (html) => row(html, "text");
+const toggle = (label, on, desc = "") =>
+  row(`<div class="field"><div><div class="label">${label}</div>${desc ? `<div class="desc">${desc}</div>` : ""}</div><div class="toggle ${on ? "on" : ""}"></div></div>`);
+const btn = (label, cls = "") => row(`<div class="btn ${cls}">${label}</div>`);
+const dd = (label, value) => row(`<div class="dd"><div class="label">${label}</div><div class="ddv"><span>${value}</span><span>▾</span></div></div>`);
+const slider = (label, pct, value = "") =>
+  row(`<div class="field"><div class="label">${label}</div><div class="small">${value}</div></div><div class="slider"><i style="width:${pct}%"></i><b style="left:${pct}%"></b></div>`);
+
+function qam(tab, body, caption) {
+  const i = TABS.indexOf(tab), at = (d) => TABS[(i + d + TABS.length) % TABS.length];
+  return `<div class="qam">
+    <div class="title">UltraDeck G9</div>
+    <div class="tabs"><span class="bump">LB</span><div class="nb l">${ICON[at(-1)]}</div>
+      <div class="cur">${ICON[tab]} ${NAMES[tab]}</div><div class="nb r">${ICON[at(1)]}</div><span class="bump">RB</span></div>
+    ${body}
+  </div>`;
+}
+const section = (html, title = "") => `<div class="section">${title ? `<div class="stitle">${title}</div>` : ""}${html}</div>`;
+
+const TEST = ""; // the flash is enabled: the plugin no longer shows the test-mode line
+const FOOT = row(`<div class="small">Patched firmware: the back paddles and M become buttons of their own, and each grip LED gets its own color.</div>`);
+const AGAIN = btn("Look Again");
+const EXP = text(`<span class="amber bold">Experimental, never tried on a controller</span>`);
+
+const states = {
+  "01-firmware-2025-stock": () => qam("firmware", section(
+    text("G9 2025 (3537:1134) · stock firmware") + TEST + btn("Install Patched Firmware", "focus") + AGAIN + FOOT)),
+  "02-firmware-2025-patched": () => qam("firmware", section(
+    text("G9 2025 (3537:1134) · patched firmware") + TEST + btn("Back to Stock Firmware", "focus") + AGAIN + FOOT)),
+  "03-firmware-2026-locked": () => qam("firmware", section(
+    text("G9 2026 (3537:1136) · stock firmware") + EXP + TEST +
+    text("InputPlumber on this system has no profile for this controller (3537:1136): with the patched firmware the paddles and M do not reach Steam.") +
+    toggle("I Understand the Risk", false) + btn("Install Patched Firmware", "dis") + AGAIN + FOOT)),
+  "04-firmware-2026-unlocked": () => qam("firmware", section(
+    text("G9 2026 (3537:1136) · stock firmware") + EXP + TEST +
+    text("InputPlumber on this system has no profile for this controller (3537:1136): with the patched firmware the paddles and M do not reach Steam.") +
+    toggle("I Understand the Risk", true) + btn("Install Patched Firmware", "focus") + AGAIN + FOOT)),
+  "05-firmware-bootloader": () => `<div class="qam"><div class="title">UltraDeck G9</div>` + section(
+    text("Controller not found. It must be connected in Android mode (blue light); from Xbox or DS5 mode, hold View + Menu for 2 seconds.") +
+    btn("Try Again") +
+    text("G9 2025 waiting in its bootloader (3537:2002)") + TEST +
+    text(`<span class="red">A firmware update was interrupted. The controller is waiting in its bootloader: install a firmware again to bring it back. The last attempt was the patched firmware (paddles + per-LED).</span>`) +
+    btn("Resume: patched firmware", "focus") + btn("Resume: stock firmware") + AGAIN + FOOT, "Legion G9") + `</div>`,
+  "06-confirm": () => `<div class="screen"><div class="ghost"></div><div class="dim"></div><div class="modal">
+    <div class="mtitle">Install the patched firmware (paddles + per-LED)</div>
+    <div class="mbody">
+      <div>The official firmware is downloaded from Lenovo and checked, the patches are applied and the result is checked. Then the controller restarts into its bootloader and only the parts that change are rewritten.</div>
+      <div>During the update the lights and the controller settings are paused, and the controller disappears for a few tens of seconds. Do not unplug it and do not turn off the tablet.</div>
+      <div>An interrupted update can be resumed from here, because the controller stays in its bootloader. But if the controller no longer starts at all, neither this plugin nor the Legion app can recover it: that needs the chip's download mode (MaskROM) and extra hardware.</div>
+      <div class="amber">Test mode: the flash is simulated.</div>
+    </div>
+    <div class="mbtns"><div class="ok focus">Install</div><div>Cancel</div></div></div></div>`,
+  "07-confirm-2026": () => `<div class="screen"><div class="ghost"></div><div class="dim"></div><div class="modal">
+    <div class="mtitle">Install the patched firmware (paddles + per-LED)</div>
+    <div class="mbody">
+      <div class="amber bold">G9 2026: Experimental, never tried on a controller.</div>
+      <div>The official firmware is downloaded from Lenovo and checked, the patches are applied and the result is checked. Then the controller restarts into its bootloader and only the parts that change are rewritten.</div>
+      <div>During the update the lights and the controller settings are paused, and the controller disappears for a few tens of seconds. Do not unplug it and do not turn off the tablet.</div>
+      <div>An interrupted update can be resumed from here, because the controller stays in its bootloader. But if the controller no longer starts at all, neither this plugin nor the Legion app can recover it: that needs the chip's download mode (MaskROM) and extra hardware.</div>
+    </div>
+    <div class="mbtns"><div class="ok focus">Install</div><div>Cancel</div></div></div></div>`,
+  "08-flashing": () => `<div class="screen"><div class="ghost"></div><div class="dim"></div><div class="modal full">
+    <div style="font-size:24px;font-weight:bold;color:#fff">G9 2025: patched firmware (paddles + per-LED)</div>
+    <div class="warn">Do not unplug the controller. Do not turn off the tablet.<div>The controller disappears for a few tens of seconds: use the touch screen.</div></div>
+    <div><div class="pb"><i style="width:43%"></i></div><div class="pbt"><span>Writing 7 of 60 blocks</span><span>43%</span></div></div>
+    <div style="margin-top:auto"><div class="btn dis" style="width:220px">Updating…</div></div></div></div>`,
+  "09-flash-done": () => `<div class="screen"><div class="ghost"></div><div class="dim"></div><div class="modal full">
+    <div style="font-size:24px;font-weight:bold;color:#fff">G9 2025: patched firmware (paddles + per-LED)</div>
+    <div><div class="pb"><i style="width:100%"></i></div><div class="pbt"><span>Firmware installed</span><span>100%</span></div></div>
+    <div class="green" style="font-size:18px">Firmware installed</div>
+    <div style="margin-top:auto"><div class="btn focus" style="width:220px">Close</div></div></div></div>`,
+  "10-flash-failed": () => `<div class="screen"><div class="ghost"></div><div class="dim"></div><div class="modal full">
+    <div style="font-size:24px;font-weight:bold;color:#fff">G9 2025: patched firmware (paddles + per-LED)</div>
+    <div><div class="pb"><i style="width:62%"></i></div><div class="pbt"><span>no or short reply from the bootloader</span><span>62%</span></div></div>
+    <div class="red" style="font-size:18px">Not completed: no or short reply from the bootloader. If the controller stays without lights, it is waiting in its bootloader: open the Firmware tab to resume the update.</div>
+    <div style="margin-top:auto"><div class="btn focus" style="width:220px">Close</div></div></div></div>`,
+  "11-buttons-stock": () => qam("buttons",
+    section(text("Each paddle can act as another button of the controller.") +
+      dd("Left Top Paddle (L4)", "A") + dd("Right Top Paddle (R4)", "B") + dd("Left Bottom Paddle (L5)", "Nothing (Own Button)") + dd("Right Bottom Paddle (R5)", "Nothing (Own Button)"), "Back Paddles") +
+    section(toggle("D-pad Diagonal Lock", false) + toggle("Swap Left Stick and D-pad", false) + toggle("Swap A↔B and X↔Y", false))),
+  "12-buttons-patched": () => qam("buttons",
+    section(toggle("D-pad Diagonal Lock", false) + toggle("Swap Left Stick and D-pad", false) + toggle("Swap A↔B and X↔Y", false) +
+      toggle("Swap Legion and M", true, "Legion opens the Quick Access menu, M is the Steam button. The controller reconnects for a moment."))),
+  "13-lights-ambilight-patched": () => qam("lights", section(
+    dd("Mode", "Ambilight") + text("Following the screen") + slider("Vividness", 27, "27") + slider("Smoothing", 79, "75") + slider("Updates per Second", 29, "10") +
+    toggle("One Color per LED", true, "Needs the per-LED controller firmware. Off: one color per grip.") +
+    slider("Color When Not Capturing", 55) + slider("Saturation", 100, "100") + slider("Brightness", 80, "80")) +
+    section(dd("Legion Button Light", "Same as the Grips"), "Legion Button")),
+  "14-lights-ambilight-stock": () => qam("lights", section(
+    dd("Mode", "Ambilight") + text("Following the screen") + slider("Vividness", 27, "27") + slider("Smoothing", 79, "75") + slider("Updates per Second", 29, "10") +
+    slider("Color When Not Capturing", 55) + slider("Saturation", 100, "100") + slider("Brightness", 80, "80")) +
+    section(dd("Legion Button Light", "Same as the Grips"), "Legion Button")),
+};
+const HUE = "linear-gradient(90deg,#f00,#ff0,#0f0,#0ff,#00f,#f0f,#f00)";
+const gs = (label, pct, bg, right = "", f = false) =>
+  row(`<div class="field"><div class="label">${label}</div><div class="small" style="display:flex;gap:8px;align-items:center">${right}</div></div><div class="grad" style="background:${bg}"><b class="${f ? "f" : ""}" style="left:${pct}%"></b></div>`);
+const dot = (c) => `<span style="width:14px;height:14px;border-radius:50%;background:${c};display:inline-block"></span>`;
+states["17-lights-static-colors"] = () => qam("lights", section(
+  dd("Mode", "Static") +
+  gs("Color", 56, HUE, dot("rgb(0,160,255)"), true) +
+  gs("Saturation", 100, "linear-gradient(90deg,#fff,rgb(0,160,255))", "100") +
+  gs("Brightness", 80, "linear-gradient(90deg,#000,rgb(0,160,255))", "80")) +
+  section(dd("Legion Button Light", "Its Own Color") +
+  gs("Legion Button Color", 8, HUE, dot("rgb(255,150,90)")) +
+  gs("Legion Button Saturation", 65, "linear-gradient(90deg,#fff,rgb(255,110,0))", "65") +
+  gs("Legion Button Brightness", 100, "linear-gradient(90deg,#000,rgb(255,150,90))", "100"), "Legion Button"));
+
+// Two-handle slider (triggers, sticks): focused = which handle has the controller focus
+const range = (label, lo, hi, loName, hiName, focused = "") =>
+  row(`<div class="label">${label}</div><div class="desc" style="display:flex;justify-content:space-between"><span style="${focused === "lo" ? "color:#fff" : ""}">${lo}%</span><span style="${focused === "hi" ? "color:#fff" : ""}">${hi}%</span></div>
+  <div style="padding:10px;margin-top:4px;border-radius:4px;${focused ? "background:rgba(255,255,255,.08)" : ""}"><div style="position:relative;height:20px">
+    <div style="position:absolute;left:0;right:0;top:8px;height:4px;border-radius:2px;background:#3d4450"></div>
+    <div style="position:absolute;left:${lo}%;width:${hi - lo}%;top:8px;height:4px;background:#1a9fff"></div>
+    ${[["lo", lo], ["hi", hi]].map(([w, v]) => { const on = focused === w; return `<div style="position:absolute;left:${v}%;top:50%;width:${on ? 20 : 16}px;height:${on ? 20 : 16}px;transform:translate(-50%,-50%);border-radius:50%;background:${on ? "#fff" : "#c7d5e0"};box-shadow:${on ? "0 0 0 3px #1a9fff" : "0 1px 3px rgba(0,0,0,.6)"}"></div>`; }).join("")}
+  </div></div>`);
+const notches = (label, idx, labels) =>
+  row(`<div class="label">${label}</div><div class="slider" style="margin:14px 6px 0"><i style="width:${idx / (labels.length - 1) * 100}%"></i><b style="left:${idx / (labels.length - 1) * 100}%"></b></div>
+  <div style="display:flex;justify-content:space-between;font-size:11px;color:#8b929a;margin-top:10px">${labels.map((l) => `<span>${l}</span>`).join("")}</div>`);
+states["20-lights-static"] = states["17-lights-static-colors"];
+// Stock firmware, as the General render the banner pairs it with: no One Color per LED.
+states["21-lights-ambilight"] = () => qam("lights", section(
+  dd("Mode", "Ambilight") + text("Following the screen") + slider("Vividness", 27, "27") + slider("Smoothing", 79, "75") + slider("Updates per Second", 29, "10") +
+  gs("Color When Not Capturing", 56, HUE, dot("rgb(0,160,255)")) +
+  gs("Saturation", 100, "linear-gradient(90deg,#fff,rgb(0,160,255))", "100") +
+  gs("Brightness", 80, "linear-gradient(90deg,#000,#fff)", "80", true)) +
+  section(dd("Legion Button Light", "Same as the Grips"), "Legion Button"));
+states["22-triggers"] = () => qam("triggers", section(
+  toggle("LT Quick Trigger", false, "A light press counts as fully pressed. Needs the trigger switch on long travel.") +
+  toggle("RT Quick Trigger", false, "A light press counts as fully pressed. Needs the trigger switch on long travel.") +
+  range("LT Dead Zone", 5, 95, "", "", "lo") + range("RT Dead Zone", 5, 95, "", "")));
+states["23-sticks"] = () => qam("sticks", section(
+  range("Left Stick Dead Zone", 10, 100, "", "", "lo") + range("Right Stick Dead Zone", 10, 100, "", "")));
+const generalTop = () => section(notches("Grip Vibration", 3, ["Off", "25%", "50%", "75%", "100%"]), "Vibration") +
+  section(text("Firmware 1.08 · GCM 1.5") + btn("Factory Defaults"), "Controller");
+states["24-general"] = () => qam("general", generalTop() +
+  section(text("G9 2025 (3537:1134) · stock firmware") + TEST + btn("Install Patched Firmware", "focus") + FOOT, "Firmware"));
+states["25-general-patched"] = () => qam("general", generalTop() +
+  section(text("G9 2025 (3537:1134) · patched firmware") + TEST + btn("Back to Stock Firmware", "focus") + FOOT, "Firmware"));
+states["26-general-2026"] = () => qam("general", generalTop() +
+  section(text("G9 2026 (3537:1136) · stock firmware") + EXP + TEST +
+    text("InputPlumber on this system has no profile for this controller (3537:1136): with the patched firmware the paddles and M do not reach Steam.") +
+    toggle("I Understand the Risk", false) + btn("Install Patched Firmware", "dis") + FOOT, "Firmware"));
+const s = new URLSearchParams(location.search).get("s") || Object.keys(states)[0];
+document.getElementById("out").innerHTML = states[s]();
+</script>
+</body>
+</html>

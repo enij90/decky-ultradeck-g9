@@ -5,7 +5,7 @@
   "api_version": 1,
   "publish": {
     "tags": ["root", "controller", "legion"],
-    "description": "Settings for the Lenovo Legion G9 controller: vibration, dead zones, quick trigger, D-pad and button layout.",
+    "description": "Settings for the Lenovo Legion G9 controller: lights and Ambilight, triggers, sticks, buttons, back paddles and their macros, vibration, and the patched firmware install.",
     "image": ""
   }
 }
