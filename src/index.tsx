@@ -20,9 +20,13 @@ import { FaGamepad, FaLightbulb } from "react-icons/fa";
 import { LuGamepad2 } from "react-icons/lu";
 import { TbAdjustmentsHorizontal } from "react-icons/tb";
 
+type Feature = "vibration" | "macros" | "lights" | "firmware" | "button_swap";
+
 type State = {
   connected: boolean;
   error?: string;
+  model?: string;
+  features?: Feature[];
   firmware?: string;
   gcm?: string;
   vibration?: number;
@@ -341,8 +345,10 @@ function MacroModal({ closeModal, name, paddle, targets, onChanged }: {
   );
 }
 
-function PaddlesSection() {
-  const kind = useFirmwareKind();
+function PaddlesSection({ macros, firmware }: { macros: boolean; firmware: boolean }) {
+  const detected = useFirmwareKind();
+  // A pad without our firmware (G7) always behaves as on the stock one.
+  const kind = firmware ? detected : "stock";
   const [state, setState] = useState<Paddles | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -390,7 +396,7 @@ function PaddlesSection() {
           <PanelSectionRow>
             <DropdownItem
               label={PADDLE_NAMES[name] ?? name}
-              rgOptions={kind !== "patched" || p.target === MACRO ? withMacro : options}
+              rgOptions={macros && (kind !== "patched" || p.target === MACRO) ? withMacro : options}
               selectedOption={p.target}
               disabled={busy}
               onChange={async (o: { data: number }) => {
@@ -1257,7 +1263,7 @@ function Content() {
 
   if (!state.connected) {
     return (
-      <PanelSection title="Legion G9">
+      <PanelSection title="Legion Controller">
         <PanelSectionRow>
           Controller not found. It must be connected in Android mode (blue light); from Xbox or DS5
           mode, hold View + Menu for 2 seconds.
@@ -1297,21 +1303,24 @@ function Content() {
     </PanelSectionRow>
   );
 
+  // Older backends send no features: everything shows, as for a G9.
+  const has = (f: Feature) => !state.features || state.features.includes(f);
+
   const buttons = (
     <>
-      <PaddlesSection />
+      <PaddlesSection macros={has("macros")} firmware={has("firmware")} />
       <PanelSection>
         {toggle("dpad_diagonal_lock", "D-pad Diagonal Lock")}
         {toggle("left_stick_dpad_swap", "Swap Left Stick and D-pad")}
         {toggle("layout_swapped", "Swap A↔B and X↔Y")}
-        <ButtonSwapToggle />
+        {has("button_swap") && <ButtonSwapToggle />}
       </PanelSection>
     </>
   );
 
   const general = (
     <>
-      <PanelSection title="Vibration">
+      {has("vibration") && <PanelSection title="Vibration">
         <PanelSectionRow>
           <SliderField
             label="Grip Vibration"
@@ -1325,10 +1334,10 @@ function Content() {
             onChange={(v: number) => write("vibration", v, VIBRATION_DELAY_MS)}
           />
         </PanelSectionRow>
-      </PanelSection>
+      </PanelSection>}
       <PanelSection title="Controller">
         <PanelSectionRow>
-          Firmware {state.firmware} · GCM {state.gcm}
+          {state.model ?? "Legion G9"} · Firmware {state.firmware} · GCM {state.gcm}
         </PanelSectionRow>
         <PanelSectionRow>
           <ButtonItem
@@ -1337,7 +1346,11 @@ function Content() {
               showModal(
                 <ConfirmModal
                   strTitle="Factory Defaults"
-                  strDescription="Puts the vibration, trigger, stick and button settings back to their factory values. Lights and back buttons are not touched."
+                  strDescription={
+                    has("vibration")
+                      ? "Puts the vibration, trigger, stick and button settings back to their factory values. Lights and back buttons are not touched."
+                      : "Puts the trigger, stick and button settings back to their factory values. Back buttons are not touched."
+                  }
                   strOKButtonText="Reset"
                   onOK={async () => apply(await factoryDefaults())}
                 />,
@@ -1348,12 +1361,12 @@ function Content() {
           </ButtonItem>
         </PanelSectionRow>
       </PanelSection>
-      <FirmwareSection title="Firmware" />
+      {has("firmware") && <FirmwareSection title="Firmware" />}
     </>
   );
 
   const tabs = [
-    { id: "lights", title: "Lights", icon: <FaLightbulb />, content: <LightsSection /> },
+    ...(has("lights") ? [{ id: "lights", title: "Lights", icon: <FaLightbulb />, content: <LightsSection /> }] : []),
     {
       id: "triggers",
       title: "Triggers",

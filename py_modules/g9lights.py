@@ -113,7 +113,7 @@ class G9Lights:
 
     def _write_all(self, packets):
         if self._fd is None:
-            path = find_hidraw()
+            path = find_hidraw(need="lights")
             if path is None:
                 raise FileNotFoundError("controller not connected")
             self._fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CLOEXEC)

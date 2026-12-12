@@ -22,6 +22,20 @@ import time
 
 VENDOR_ID = "3537"
 GCM_DESCRIPTOR_PREFIX = b"\x06\x7a\xff"  # Usage Page (Vendor 0xFF7A)
+
+# Models by USB product id. The G7 is a subset of the G9 in the Legion app (LegionG7DevCfg): no
+# vibration level (25), macros (53) or lights (05), two paddles, and a firmware of its own.
+G9_FEATURES = ("vibration", "macros", "lights", "firmware", "button_swap")
+MODELS = {
+    0x1134: dict(name="Legion G9", paddles=(1, 2, 3, 4), features=G9_FEATURES),
+    0x1136: dict(name="Legion G9 (2026)", paddles=(1, 2, 3, 4), features=G9_FEATURES),
+    0x1129: dict(name="Legion G7", paddles=(1, 2), features=()),
+}
+UNKNOWN_MODEL = dict(name="Legion G9", paddles=(1, 2, 3, 4), features=G9_FEATURES)
+
+
+def model_of(pid):
+    return MODELS.get(pid, UNKNOWN_MODEL)
 TIMEOUT = 0.4
 RETRIES = 3
 
@@ -92,12 +106,25 @@ def frame(*body):
     return bytes(body + [sum8(body)])
 
 
-def find_hidraw(root="/"):
+def _pid(uevent):
+    """Product id from HID_ID=0003:00003537:00001129."""
+    for line in uevent.splitlines():
+        if line.startswith("HID_ID="):
+            try:
+                return int(line.split(":")[-1], 16)
+            except ValueError:
+                return None
+    return None
+
+
+def find_pad(root="/", need=None):
+    """(hidraw path, product id) of the configuration interface, or (None, None). With need, only a
+    pad whose model has that feature."""
     base = os.path.join(root, "sys/class/hidraw")
     try:
         names = sorted(os.listdir(base))
     except OSError:
-        return None
+        return None, None
     for name in names:
         device = os.path.join(base, name, "device")
         try:
@@ -108,17 +135,31 @@ def find_hidraw(root="/"):
         except OSError:
             continue
         if descriptor == GCM_DESCRIPTOR_PREFIX and VENDOR_ID in uevent:
-            return "/dev/" + name
-    return None
+            pid = _pid(uevent)
+            if need and need not in model_of(pid)["features"]:
+                continue
+            return "/dev/" + name, pid
+    return None, None
+
+
+def find_hidraw(root="/", need=None):
+    return find_pad(root, need)[0]
+
+
+def connected_model():
+    path, pid = find_pad()
+    return model_of(pid) if path else None
 
 
 class G9:
     """One open GCM channel. Every request waits for its own reply; other packets are skipped."""
 
-    def __init__(self, path=None):
-        self.path = path or find_hidraw()
+    def __init__(self, path=None, pid=None):
+        self.path, self.pid = (path, pid) if path else find_pad()
         if not self.path:
-            raise G9Error("no Legion G9 configuration interface found (is the pad in Android mode?)")
+            raise G9Error("no Legion controller configuration interface found (is the pad in Android mode?)")
+        self.model = model_of(self.pid)
+        self.features = self.model["features"]
         self.fd = os.open(self.path, os.O_RDWR | os.O_NONBLOCK)
         self.lock = threading.Lock()
 
@@ -272,11 +313,11 @@ class G9:
 
     def set_paddle(self, paddle, target):
         """target: a code from TARGETS, or 0 to unassign. A macro on the paddle is deleted first."""
-        if paddle not in PADDLES:
+        if paddle not in self.model["paddles"]:
             raise G9Error(f"no paddle {paddle}")
         if target and target not in TARGET_NAMES:
             raise G9Error(f"paddle {paddle}: unknown target {target:#x}")
-        if self.get_paddle(paddle) == MACRO or self.get_macro(paddle)["events"]:
+        if "macros" in self.features and (self.get_paddle(paddle) == MACRO or self.get_macro(paddle)["events"]):
             self.delete_macro(paddle)
         if target:
             self._paddle_request(0x01, paddle, target)
@@ -344,7 +385,9 @@ class G9:
 
     def set_macro(self, paddle, events, hold=False, loop=False, loop_pause=0):
         """events: [{"pause": ms, "key": code, "hold": ms}], 1 to 12 of them."""
-        if paddle not in PADDLES:
+        if "macros" not in self.features:
+            raise G9Error(f"the {self.model['name']} has no macros")
+        if paddle not in self.model["paddles"]:
             raise G9Error(f"no paddle {paddle}")
         if not 1 <= len(events) <= MACRO_MAX_EVENTS:
             raise G9Error(f"a macro takes 1 to {MACRO_MAX_EVENTS} events")
@@ -376,10 +419,7 @@ class G9:
     def paddles(self):
         # Only what each paddle is set to: the macro steps are read on their own (get_macro), when
         # they are shown.
-        out = {}
-        for paddle, name in PADDLES.items():
-            out[name] = {"paddle": paddle, "target": self.get_paddle(paddle)}
-        return out
+        return {PADDLES[p]: {"paddle": p, "target": self.get_paddle(p)} for p in self.model["paddles"]}
 
     # ---- Legion button LED (05 08), read only here: g9lights writes it ----
 
@@ -391,15 +431,18 @@ class G9:
     # ---- everything at once ----
 
     def state(self):
-        s = {"connected": True, "device": self.path, **self.info()}
+        s = {"connected": True, "device": self.path, "model": self.model["name"],
+             "pid": f"{VENDOR_ID.lower()}:{self.pid:04x}" if self.pid is not None else None,
+             "features": list(self.features), **self.info()}
         for zone, (key, _) in DEADZONES.items():
             s[key] = self.get_deadzone(zone)
         s["quick_trigger_left"], s["quick_trigger_right"] = self.get_quick_trigger()
         for fn, key in DPAD_FUNCTIONS.items():
             s[key] = self.get_dpad(fn)
-        left, right = self.get_vibration()
-        s["vibration_left"], s["vibration_right"] = left, right
-        s["vibration"] = min(range(5), key=lambda i: abs(VIBRATION_LEVELS[i] - max(left, right)))
+        if "vibration" in self.features:
+            left, right = self.get_vibration()
+            s["vibration_left"], s["vibration_right"] = left, right
+            s["vibration"] = min(range(5), key=lambda i: abs(VIBRATION_LEVELS[i] - max(left, right)))
         s["layout_swapped"] = self.get_layout() == LAYOUT_SWAPPED
         return s
 
@@ -416,7 +459,7 @@ class G9:
             self.set_quick_trigger(left, right)
         elif key in DPAD_BY_KEY:
             self.set_dpad(DPAD_BY_KEY[key], bool(value))
-        elif key == "vibration":
+        elif key == "vibration" and "vibration" in self.features:
             level = VIBRATION_LEVELS[int(value)]
             self.set_vibration(level, level)
         elif key == "layout_swapped":
@@ -427,14 +470,15 @@ class G9:
     def factory_defaults(self):
         """Rewrite each setting with its factory value, as the official app does. Lights are left alone."""
         for key, value in FACTORY.items():
-            self.apply(key, value)
+            if key != "vibration" or "vibration" in self.features:
+                self.apply(key, value)
 
 
 def main(argv):
     if len(argv) >= 1 and argv[0] == "dump":
         with G9() as g9:
-            print(json.dumps({**g9.state(), "paddles": g9.paddles(), "legion_led": g9.get_legion_led()},
-                             indent=2))
+            extra = {"legion_led": g9.get_legion_led()} if "lights" in g9.features else {}
+            print(json.dumps({**g9.state(), "paddles": g9.paddles(), **extra}, indent=2))
     elif len(argv) == 3 and argv[0] == "set":
         value = {"on": 1, "off": 0, "true": 1, "false": 0}.get(argv[2].lower(), argv[2])
         with G9() as g9:

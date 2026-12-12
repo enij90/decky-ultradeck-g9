@@ -42,6 +42,11 @@ needs the plugin running.
 |---------|-------------|----------|-------------------------------------------|
 | G9 2025 | `3537:1134` | tested   | tested, stock ↔ patched                   |
 | G9 2026 | `3537:1136` | untested | experimental, never tried on a controller |
+| G7      | `3537:1129` | untested | not available                             |
+
+The G7 has fewer settings than the G9, as in the Legion app: dead zones, quick trigger, d-pad
+options, A↔B/X↔Y swap and the two paddles L4/R4. It has no lights, vibration level or macros, and
+the plugin shows only what it has.
 
 The controller must be in Android mode (blue light). From Xbox or DS5 mode, hold View + Menu for
 2 seconds.

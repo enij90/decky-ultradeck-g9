@@ -107,7 +107,7 @@ class Plugin:
     async def set_setting(self, key, value):
         def work(g9):
             g9.apply(key, value)
-            if key == "vibration" and int(value) > 0:
+            if key == "vibration" and int(value) > 0 and "vibration" in g9.features:
                 # Let the new strength be felt. The pad scales its motors by the stored grip level
                 # (at 0 they stay still), so this goes after the write, at full strength.
                 g9.rumble(100)
@@ -275,6 +275,10 @@ class Plugin:
         lights = self.lights
         mode = lights["mode"]
         self.leds.legion_hsb = self._legion_hsb()
+        model = await asyncio.to_thread(g9gcm.connected_model)
+        if model and "lights" not in model["features"]:
+            mode = "untouched"  # a pad without lights (G7): the saved mode waits for a G9
+            self.leds.legion_hsb = None
         if mode != "ambilight" and self.ambilight.running:
             await self.ambilight.stop()
         if mode in ("untouched", "ambilight") and self.leds.legion_hsb is not None:
