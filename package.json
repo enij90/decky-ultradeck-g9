@@ -1,6 +1,6 @@
 {
   "name": "decky-ultradeck-g9",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Settings, Ambilight and patched firmware for the Lenovo Legion G9 controller.",
   "type": "module",
   "scripts": {
