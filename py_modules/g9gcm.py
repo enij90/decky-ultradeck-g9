@@ -213,6 +213,7 @@ class G9:
 
     def info(self):
         p = self.request([0x01, 0x01], lambda p: len(p) >= 20 and p[0] == 0xC9)
+        self.info_raw = p.hex(" ")  # for models whose version bytes are not known yet (G7)
         return {
             "hardware": f"{p[8]}.{p[7]}",
             "firmware": f"{p[12]}.{p[11]:02d}",
@@ -481,7 +482,8 @@ def main(argv):
     if len(argv) >= 1 and argv[0] == "dump":
         with G9() as g9:
             extra = {"legion_led": g9.get_legion_led()} if "lights" in g9.features else {}
-            print(json.dumps({**g9.state(), "paddles": g9.paddles(), **extra}, indent=2))
+            print(json.dumps({**g9.state(), "paddles": g9.paddles(), **extra, "info_raw": g9.info_raw},
+                             indent=2))
     elif len(argv) == 3 and argv[0] == "set":
         value = {"on": 1, "off": 0, "true": 1, "false": 0}.get(argv[2].lower(), argv[2])
         with G9() as g9:
