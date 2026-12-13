@@ -24,14 +24,16 @@ VENDOR_ID = "3537"
 GCM_DESCRIPTOR_PREFIX = b"\x06\x7a\xff"  # Usage Page (Vendor 0xFF7A)
 
 # Models by USB product id. The G7 is a subset of the G9 in the Legion app (LegionG7DevCfg): no
-# vibration level (25), macros (53) or lights (05), two paddles, and a firmware of its own.
+# vibration level (25), macros (53) or lights (05), two paddles, and a firmware of its own. Its
+# vendor interface is on usage page 0xFF00 (seen on a G7 3537:1129); the app picks the interface by
+# its endpoints, not by the page.
 G9_FEATURES = ("vibration", "macros", "lights", "firmware", "button_swap")
 MODELS = {
-    0x1134: dict(name="Legion G9", paddles=(1, 2, 3, 4), features=G9_FEATURES),
-    0x1136: dict(name="Legion G9 (2026)", paddles=(1, 2, 3, 4), features=G9_FEATURES),
-    0x1129: dict(name="Legion G7", paddles=(1, 2), features=()),
+    0x1134: dict(name="Legion G9", paddles=(1, 2, 3, 4), features=G9_FEATURES, page=GCM_DESCRIPTOR_PREFIX),
+    0x1136: dict(name="Legion G9 (2026)", paddles=(1, 2, 3, 4), features=G9_FEATURES, page=GCM_DESCRIPTOR_PREFIX),
+    0x1129: dict(name="Legion G7", paddles=(1, 2), features=(), page=b"\x06\x00\xff"),
 }
-UNKNOWN_MODEL = dict(name="Legion G9", paddles=(1, 2, 3, 4), features=G9_FEATURES)
+UNKNOWN_MODEL = dict(name="Legion G9", paddles=(1, 2, 3, 4), features=G9_FEATURES, page=GCM_DESCRIPTOR_PREFIX)
 
 
 def model_of(pid):
@@ -134,10 +136,11 @@ def find_pad(root="/", need=None):
                 uevent = f.read().upper()
         except OSError:
             continue
-        if descriptor == GCM_DESCRIPTOR_PREFIX and VENDOR_ID in uevent:
-            pid = _pid(uevent)
-            if need and need not in model_of(pid)["features"]:
-                continue
+        if VENDOR_ID not in uevent:
+            continue
+        pid = _pid(uevent)
+        model = model_of(pid)
+        if descriptor == model["page"] and (not need or need in model["features"]):
             return "/dev/" + name, pid
     return None, None
 
