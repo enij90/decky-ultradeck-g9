@@ -8,7 +8,9 @@ Protocol, as the Legion app 2.0.51 does it (com.xj.ota.set.legion.G7OTA, methods
   1. The running pad (vendor interface, usage page 0xFF00) gets `03 01`. The firmware sets mode 4,
      writes 0xAA at +0x10 of its saved config (flash 0x0801E000) and resets; the bootloader comes
      up as 05ac:063c.
-  2. `81` erase -> `81 00`.
+  2. `8F` -> `8F <a> <b>` (the bootloader's version; the app asks it on every connection in DFU):
+     we only erase once the bootloader has answered this read.
+     `81` erase -> `81 00`.
   3. 58 bytes a packet: `80 <len> <offset LE32> <data>` -> `80 00`, then the same packet with `82`
      (the bootloader compares) -> `82 00`. Offsets are from the start of G6C_ISP.bin.
   4. `83` finish -> `83 00`; the pad restarts into the new firmware.
@@ -18,6 +20,9 @@ interrupt endpoints, through usbdevfs. Packets go out as is (no padding), replie
 64 bytes with a 2 s timeout. The Galileo G8 uses the same 05ac:063c: the name tells them apart.
 
 Safety:
+  - the running pad must report left chip 2.1 (`20 9F`), the version both known images ship with;
+    a pad with an older left chip is updated with the Legion app first (the app forces it anyway
+    below 130.0-2.0: DeviceManager.d)
   - only images whose sha256 is known (official 130.9, our patched 130.50), unless --unknown-ok;
     any image must look like a main-MCU app (stack in RAM, reset vector inside the image) and end
     before the config page at 0x0801E000, which the protocol must never reach
@@ -59,7 +64,8 @@ KNOWN = {
     "3e3e3093d24419e64a11576db0559441f5cfe5d6774ea8a1e9d67e4133ae45b3": "official 130.9",
     "109ba65f16783193a91726409aa618bf3c88854d82f07c3af989c6e3c46ac312": "patched 130.50",
 }
-ERASE, WRITE, VERIFY, FINISH = 0x81, 0x80, 0x82, 0x83
+HELLO, ERASE, WRITE, VERIFY, FINISH = 0x8F, 0x81, 0x80, 0x82, 0x83
+LEFT_OK = "2.1"   # left chip version paired with the main images in KNOWN (zip 130.09-2.1)
 CHUNK = 58
 TRIES = 3
 BOOT_NAME = "legion gaming controller g7 usb dfu"
@@ -117,7 +123,17 @@ class Bootloader:
             time.sleep(0.1)
         raise IOError(f"command {pkt[0]:#x} at offset {struct.unpack_from('<I', pkt, 2)[0] if len(pkt) > 6 else 0:#x} failed")
 
+    def hello(self):
+        """Read only: the bootloader's version, proof that both directions work."""
+        for _ in range(TRIES):
+            raw = self.link.xfer(bytes([HELLO]))
+            if raw and len(raw) >= 3 and raw[0] == HELLO:
+                return f"{raw[1]}.{raw[2]}"
+            time.sleep(0.1)
+        raise IOError("the bootloader does not answer 8F: nothing erased")
+
     def update(self, image, confirm=lambda: True, progress=lambda f: None):
+        self.log(f"bootloader version {self.hello()}")
         if not confirm():
             raise IOError("cancelled, nothing erased")
         self.call(bytes([ERASE]))
@@ -146,6 +162,8 @@ class Simulator:
         if self.n in self.fail:
             return bytes([cmd, 1]) + bytes(62)
         status = 0
+        if cmd == HELLO:
+            return bytes([HELLO, 1, 0]) + bytes(61)
         if cmd == ERASE:
             self.flash[:] = b"\xff" * MAX_SIZE
         elif cmd in (WRITE, VERIFY):
@@ -361,23 +379,44 @@ def wait_for(vid, pid, seconds):
 
 # --- commands ---------------------------------------------------------------------------------
 
-def firmware_version():
-    """`01 01` on the vendor interface (read only, the app and the plugin send it all the time)."""
+def _ask(dev, request, accept):
+    for _ in range(TRIES):
+        dev.drain()
+        dev.send(request)
+        end = time.time() + 2
+        while time.time() < end:
+            p = dev.receive(max(0.0, end - time.time()))
+            if p and accept(p):
+                return p
+    return None
+
+
+def pad_versions():
+    """Versions of the three chips, with the read requests the app sends on every connection:
+    `01 01` main, `20 9F` left (`20 9F a b`), `A0 9F` PD (byte 7). None if no single pad."""
     nodes = [n for n in hidraw_nodes(VID, PID) if n["page"] == PAGE_APP]
     if len(nodes) != 1:
         return None
     dev = Hidraw(nodes[0])
     try:
-        for _ in range(TRIES):
-            dev.send(b"\x01\x01")
-            end = time.time() + 2
-            while time.time() < end:
-                p = dev.receive(max(0.0, end - time.time()))
-                if p and len(p) >= 20 and p[0] == 0xC9:
-                    return f"{p[12]}.{p[11]:02d}", p.hex(" ")
+        main = _ask(dev, b"\x01\x01", lambda p: len(p) >= 20 and p[0] == 0xC9)
+        left = _ask(dev, b"\x20\x9f", lambda p: len(p) >= 4 and p[:2] == b"\x20\x9f")
+        pd = _ask(dev, b"\xa0\x9f", lambda p: len(p) >= 8 and p[:2] == b"\xa0\x9f")
     finally:
         dev.close()
-    return None
+    return dict(main=f"{main[12]}.{main[11]:02d}" if main else None,
+                left=f"{left[2]}.{left[3]}" if left else None,
+                pd=str(pd[7]) if pd else None,
+                raw=main.hex(" ") if main else None)
+
+
+def versions_line(v):
+    return f"main {v['main'] or '?'}, left {v['left'] or '?'}, PD {v['pd'] or '?'}" if v else "no reply"
+
+
+def firmware_version():
+    v = pad_versions()
+    return (v["main"], v["raw"]) if v and v["main"] else None
 
 
 def cmd_probe(_):
@@ -396,8 +435,8 @@ def cmd_probe(_):
                 page = f"{n['page']:#06x}" if n["page"] is not None else "?"
                 print(f"   {n['path']} usage page {page}{' (report IDs)' if n['numbered'] else ''}")
             if what == "running":
-                v = firmware_version()
-                print(f"   firmware {v[0]}  ({v[1]})" if v else "   firmware: no reply to 01 01")
+                v = pad_versions()
+                print(f"   firmware: {versions_line(v)}" + (f"  (01 01: {v['raw']})" if v and v["raw"] else ""))
             elif product(d).lower() != BOOT_NAME:
                 print("   not the G7 bootloader")
             else:
@@ -419,8 +458,14 @@ def switch():
     dev = Hidraw(nodes[0])
     try:
         dev.send(b"\x03\x01")
+        try:
+            busy = dev.receive(0.5)
+        except OSError:
+            busy = None  # the pad already went away to restart
     finally:
         dev.close()
+    if busy and busy[:4] == b"\x03\x01\x01\x00":
+        sys.exit("the pad answered busy (03 01 01 00: a left chip update is running): nothing done")
     print("sent the switch, waiting for the bootloader ...")
     if not wait_for(BOOT_VID, BOOT_PID, 20):
         sys.exit("the bootloader (05ac:063c) did not show up within 20 s")
@@ -438,8 +483,11 @@ def cmd_flash(a):
     image = read_image(a.image, a.unknown_ok)
     print(f"image: {KNOWN.get(sha256(image), 'unknown')}, {len(image)} bytes, sha256 {sha256(image)}")
     if usb_devices(VID, PID):
-        v = firmware_version()
-        print(f"pad firmware now: {v[0] if v else 'unknown (no reply to 01 01)'}")
+        v = pad_versions()
+        print(f"pad now: {versions_line(v)}")
+        if not v or v["left"] != LEFT_OK:
+            sys.exit(f"the left chip must be {LEFT_OK} (it is {v['left'] if v else 'unknown'}): update the pad with "
+                     "the Legion app first. Nothing done.")
     if a.switch:
         switch()
     try:
@@ -448,6 +496,8 @@ def cmd_flash(a):
         sys.exit(f"{e}\nNothing erased. The pad stays in its bootloader: the Legion app can update it from there.")
     if dev is None:
         sys.exit("no G7 in its bootloader: run switch first, or add --switch")
+    boot = usb_devices(BOOT_VID, BOOT_PID)[0]
+    print("bootloader: " + ", ".join(f"{e['addr']:#04x} {e['type']} {e['dir']} {e['size']}" for e in endpoints(boot, 0)))
 
     def confirm():
         print(f"will erase the main MCU app and write {len(image)} bytes")
@@ -481,7 +531,7 @@ def simulate(old, new, fail=()):
 def cmd_dryrun(a):
     image = read_image(a.image, a.unknown_ok)
     sim, states = simulate(b"", image, fail={5, 6})
-    names = {ERASE: "erase", WRITE: "write", VERIFY: "verify", FINISH: "finish"}
+    names = {HELLO: "hello", ERASE: "erase", WRITE: "write", VERIFY: "verify", FINISH: "finish"}
     print(", ".join(f"{names[k]} {v}" for k, v in sorted(sim.count.items())) + " (two injected errors)")
     print(f"a power cut after any packet leaves: bootloader {states['bootloader']} times, "
           f"new firmware {states['new']} times, never a broken app")
@@ -503,7 +553,7 @@ def cmd_selftest(_):
         raise AssertionError("cancel ignored")
     except IOError:
         pass
-    assert sim.n == 0
+    assert ERASE not in sim.count
     sim = Simulator(old, fail={50, 51, 52})
     try:
         Bootloader(sim, log=lambda *x: None).update(new)
