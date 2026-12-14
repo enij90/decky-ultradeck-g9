@@ -9,6 +9,7 @@
     "typecheck": "tsc --noEmit"
   },
   "author": "enij90",
+  "repository": "https://github.com/enij90/decky-ultradeck-g9",
   "license": "GPL-3.0-or-later",
   "devDependencies": {
     "@decky/rollup": "^1.0.2",
