@@ -31,12 +31,16 @@ Safety:
   - the DFU flag is cleared only by the app firmware at boot (FUN_0800f8f0), so a pad stopped
     halfway should come back in its bootloader and `flash` can be run again; the official app
     also resumes a pad already in its bootloader (G7OTA.d0). The bootloader code is in no file.
-  - the app asks for a stick calibration after every update: the bootloader probably erases the
-    config pages too. Calibration (and dead zones) are then redone on the pad, see CALIBRATION.
+  - the bootloader keeps only the start of the config page (calibration, the 0xAA at +0x36 that
+    stops the firmware from writing its defaults) and leaves the rest 0xFF: dead zones and trigger
+    ranges 255, paddles 0xFF (= the Screenshot chord), Quick Trigger on, LED colours lost. So flash
+    reads the settings before the switch and writes them back afterwards, or the factory ones
+    (paddles off, Quick Trigger off, 5/100, 5-95) if they were already in that state.
 
   python3 g7flash.py probe                        G7 interfaces and firmware version (writes nothing)
   python3 g7flash.py switch --yes                 restart the pad into its bootloader
   python3 g7flash.py flash IMAGE [--switch]       IMAGE: G6C_ISP.bin or a legion-g7 zip
+  python3 g7flash.py settings [--fix]             the settings a flash wipes; --fix resets them if wiped
   python3 g7flash.py dryrun IMAGE                 simulate a flash, power cuts and errors included
   python3 g7flash.py selftest
 
@@ -69,6 +73,12 @@ LEFT_OK = "2.1"   # left chip version paired with the main images in KNOWN (zip 
 CHUNK = 58
 TRIES = 3
 BOOT_NAME = "legion gaming controller g7 usb dfu"
+PATCHED = "130.50"
+DEADZONES = {1: 5, 2: 5, 3: 100, 4: 100, 5: 5, 6: 5, 7: 95, 8: 95}   # zone -> factory value
+DEADZONE_RANGE = {z: (0, 99) if z in (1, 2, 5, 6) else (1, 100) for z in DEADZONES}
+LAYOUTS = (0x10, 0x04)
+DEFAULTS = dict(deadzones=DEADZONES, quick=(False, False), dpad={1: 0, 4: 0}, layout=0x10,
+                paddles={1: (0, 0), 2: (0, 0)}, leds={})
 CALIBRATION = """If the sticks or triggers are off, calibrate on the pad (firmware FUN_0800f4a0, FUN_0800f578):
   1. hold Start + Select + Home for about 2 s, until the LEDs change;
   2. leave sticks and triggers at rest and press A (centres);
@@ -419,6 +429,114 @@ def firmware_version():
     return (v["main"], v["raw"]) if v and v["main"] else None
 
 
+# --- settings the bootloader wipes (GCM commands, as in UltraDeck's g9gcm.py) ------------------
+
+def sum8(data):
+    return sum(data) & 0xFF
+
+
+def frame(*body):
+    body = list(body)
+    body.insert(2, len(body) + 2)
+    return bytes(body + [sum8(body)])
+
+
+def standard(cmd, sub):
+    def accept(p):
+        if len(p) < 4 or p[0] != cmd or p[1] != sub:
+            return False
+        n = p[2]
+        return 4 <= n <= len(p) and p[n - 1] == sum8(p[:n - 1])
+    return accept
+
+
+def with_sum(*body):
+    return bytes(list(body) + [sum8(body)])
+
+
+def wiped(s):
+    """True for settings in the state the bootloader leaves them (or otherwise unusable)."""
+    return (any(not lo <= s["deadzones"][z] <= hi for z, (lo, hi) in DEADZONE_RANGE.items())
+            or any(v not in (0, 1) for v in s["dpad"].values()) or s["layout"] not in LAYOUTS)
+
+
+def describe(s):
+    dz = s["deadzones"]
+    pads = ", ".join(f"{'L4' if n == 1 else 'R4'} " + ("off" if v == (0, 0) else " ".join(f"{b:02x}" for b in v))
+                     for n, v in s["paddles"].items())
+    leds = "".join(f", {'Legion' if l == 1 else 'M'} LED {'mode' if c == 0xFF else c}" for l, c in s["leds"].items())
+    return (f"sticks {dz[1]}/{dz[3]} {dz[2]}/{dz[4]}, triggers {dz[5]}-{dz[7]} {dz[6]}-{dz[8]}, "
+            f"Quick Trigger {'/'.join('on' if q else 'off' for q in s['quick'])}, {pads}{leds}")
+
+
+class Gcm:
+    def __init__(self, dev, leds=False):
+        self.dev, self.leds = dev, leds   # leds: the firmware is 130.50 (stock has no LED command)
+
+    def ask(self, request, accept):
+        p = _ask(self.dev, bytes(request), accept)
+        if p is None:
+            raise IOError(f"no reply to {bytes(request).hex(' ')}")
+        return p
+
+    def read(self):
+        s = dict(deadzones={z: self.ask(frame(0x07, z, 0, 0), standard(0x07, z))[4] for z in DEADZONES})
+        q = self.ask(with_sum(0x21, 0x00, 0x01, 0x01),
+                     lambda p: len(p) >= 5 and p[0] == 0x21 and p[1] == 0 and p[4] == sum8(p[:4]))
+        s["quick"] = (q[2] == 1, q[3] == 1)
+        s["dpad"] = {f: self.ask(frame(0x23, f, 0, 0), standard(0x23, f))[4] for f in (1, 4)}
+        s["layout"] = self.ask(with_sum(0x1E, 0x00), lambda p: len(p) >= 3 and p[0] == 0x1E and p[2] == sum8(p[:2]))[1]
+        s["paddles"] = {}
+        for n in (1, 2):
+            p = self.ask(with_sum(0x1F, 0, n, 0, 0), lambda p, n=n: len(p) >= 6 and p[:3] == bytes([0x1F, 0, n]))
+            s["paddles"][n] = (p[3], p[4])
+        s["leds"] = {l: self.ask(with_sum(5, l, 6, 0, 0), standard(5, l))[4] for l in (1, 2)} if self.leds else {}
+        return s
+
+    def write(self, target, now):
+        """Writes what differs from `now` (each write saves the config page), then reads it all back."""
+        for z, v in target["deadzones"].items():
+            if now["deadzones"][z] != v:
+                self.ask(frame(0x07, z, 1, v), standard(0x07, z))
+        if now["quick"] != target["quick"]:
+            l, r = (1 if q else 2 for q in target["quick"])
+            self.ask(with_sum(0x21, 0x01, l, r), lambda p: len(p) >= 2 and p[:2] == b"\x21\x01")
+        for f, v in target["dpad"].items():
+            if now["dpad"][f] != v:
+                self.ask(frame(0x23, f, 1, v), standard(0x23, f))
+        if now["layout"] != target["layout"]:
+            self.ask(with_sum(0x1E, target["layout"]), lambda p: len(p) >= 3 and p[0] == 0x1E)
+        if now["paddles"] != target["paddles"]:
+            self.ask(with_sum(0x1F, 2, 0, 0, 0), lambda p: len(p) >= 2 and p[:2] == b"\x1f\x02")  # clears both
+            for n, (a, b) in target["paddles"].items():
+                if (a, b) != (0, 0):
+                    self.ask(with_sum(0x1F, 1, n, a, b), lambda p, n=n: len(p) >= 3 and p[:3] == bytes([0x1F, 1, n]))
+        for l, c in target["leds"].items():
+            if now["leds"].get(l) != c:
+                self.ask(with_sum(5, l, 6, 1, c), standard(5, l))
+        after = self.read()
+        if any(after[k] != target[k] for k in target if k != "leds") or \
+                any(after["leds"].get(l) != c for l, c in target["leds"].items()):
+            raise IOError(f"settings read back as {describe(after)}")
+        return after
+
+
+def restore(gcm, saved):
+    """After a flash: the saved settings, or the factory ones if they were already wiped. None if
+    there was nothing to do (no saved settings and the pad's look fine)."""
+    now = gcm.read()
+    if saved is None and not wiped(now):
+        return None
+    target = dict(DEFAULTS) if saved is None or wiped(saved) else dict(saved)
+    target["leds"] = {l: c for l, c in (saved or {}).get("leds", {}).items() if gcm.leds and (c <= 7 or c == 0xFF)}
+    return gcm.write(target, now)
+
+
+def app_node():
+    nodes = [n for n in hidraw_nodes(VID, PID) if n["page"] == PAGE_APP]
+    return nodes[0] if len(nodes) == 1 else None
+
+
 def cmd_probe(_):
     found = False
     for vid, pid, what in ((VID, PID, "running"), (BOOT_VID, BOOT_PID, "bootloader")):
@@ -488,6 +606,17 @@ def cmd_flash(a):
         if not v or v["left"] != LEFT_OK:
             sys.exit(f"the left chip must be {LEFT_OK} (it is {v['left'] if v else 'unknown'}): update the pad with "
                      "the Legion app first. Nothing done.")
+    saved = None
+    if usb_devices(VID, PID) and app_node():
+        dev = Hidraw(app_node())
+        try:
+            saved = Gcm(dev, leds=v["main"] == PATCHED).read()
+            print(f"settings now: {describe(saved)}"
+                  + (" (already wiped: the factory ones go back after the flash)" if wiped(saved) else ""))
+        except IOError as e:
+            print(f"could not read the settings ({e}): after the flash they are checked and, if wiped, reset")
+        finally:
+            dev.close()
     if a.switch:
         switch()
     try:
@@ -511,13 +640,47 @@ def cmd_flash(a):
     finally:
         dev.close()
     print()
-    if wait_for(VID, PID, 10):
-        time.sleep(1.0)
-        v = firmware_version()
-        print(f"the pad is running again, firmware {v[0] if v else 'unknown'}")
+    if not wait_for(VID, PID, 10):
+        sys.exit("the pad did not come back within 10 s: unplug it and plug it in again, then run "
+                 "`g7flash.py settings --fix` (its settings may be wiped)")
+    time.sleep(1.0)
+    v = firmware_version()
+    print(f"the pad is running again, firmware {v[0] if v else 'unknown'}")
+    fix_settings(saved, v and v[0] == PATCHED)
+
+
+def fix_settings(saved, patched):
+    node = app_node()
+    if not node:
+        sys.exit("no vendor interface of the G7: run `g7flash.py settings --fix` once it is back")
+    dev = Hidraw(node)
+    try:
+        done = restore(Gcm(dev, leds=patched), saved)
+    except IOError as e:
+        sys.exit(f"could not put the settings back: {e}\nRun `g7flash.py settings --fix`, or set them in "
+                 f"UltraDeck and calibrate on the pad.\n{CALIBRATION}")
+    finally:
+        dev.close()
+    if done is None:
+        print("settings: fine, nothing written")
     else:
-        print("the pad did not come back within 10 s: unplug it and plug it in again")
-    print(CALIBRATION)
+        print(f"settings {'restored' if saved and not wiped(saved) else 'set to factory'}: {describe(done)}")
+
+
+def cmd_settings(a):
+    node = app_node()
+    if not node:
+        sys.exit("need exactly one running G7 with its vendor interface (usage page 0xFF00): see probe")
+    v = firmware_version()
+    if a.fix:
+        fix_settings(None, v and v[0] == PATCHED)
+        return
+    dev = Hidraw(node)
+    try:
+        s = Gcm(dev, leds=v and v[0] == PATCHED).read()
+    finally:
+        dev.close()
+    print(describe(s) + (" (wiped: `settings --fix` writes the factory ones)" if wiped(s) else ""))
 
 
 def simulate(old, new, fail=()):
@@ -562,7 +725,91 @@ def cmd_selftest(_):
         pass
     assert sim.dfu and FINISH not in sim.count  # stopped in the bootloader, flash again
     simulate(bytes(sim.flash), new)
+    settings_selftest()
     print("selftest OK")
+
+
+class FakePad:
+    """The GCM replies of the G7 firmware (FUN_08012xxx dispatch) for the commands Gcm uses, and
+    the state the bootloader leaves (wipe). Stock firmware ignores 05."""
+
+    def __init__(self, patched=True):
+        self.patched, self.out, self.writes = patched, [], 0
+        self.dz, self.quick, self.dpad, self.layout = dict(DEADZONES), [2, 2], {1: 0, 4: 0}, 0x10
+        self.slots, self.leds = [0, 0, 0, 0], {1: 0xFF, 2: 0xFF}
+
+    def wipe(self):
+        self.dz = {z: 0xFF for z in DEADZONES}
+        self.quick, self.dpad, self.layout = [1, 1], {1: 0xFF, 4: 0xFF}, 0xFF
+        self.slots, self.leds = [0xFF] * 4, {1: 0xFF, 2: 0xFF}
+
+    def drain(self):
+        self.out.clear()
+
+    def receive(self, timeout=2.0):
+        return self.out.pop(0) if self.out else None
+
+    def send(self, p):
+        p = bytes(p)
+        reply = None
+        if p[0] in (0x07, 0x23):
+            table = self.dz if p[0] == 0x07 else self.dpad
+            if p[3] == 1:
+                table[p[1]] = p[4]
+                self.writes += 1
+            reply = frame(p[0], p[1], 0, table[p[1]])
+        elif p[0] == 0x21:
+            if p[1] == 1:
+                self.quick = [p[2], p[3]]
+                self.writes += 1
+            reply = with_sum(0x21, p[1], *self.quick)
+        elif p[0] == 0x1E:
+            if p[1]:
+                self.layout = p[1]
+                self.writes += 1
+            reply = with_sum(0x1E, self.layout)
+        elif p[0] == 0x1F:
+            n = p[2]
+            if p[1] == 1:
+                self.slots[2 * n - 2:2 * n] = [p[3], p[4]]
+                self.writes += 1
+            elif p[1] == 2:
+                self.slots = [0, 0, 0, 0]
+                self.writes += 1
+            reply = with_sum(0x1F, p[1], n, *self.slots[2 * n - 2:2 * n]) if p[1] == 0 else p
+        elif p[0] == 0x05 and self.patched and p[1] in (1, 2):
+            if p[3] == 1:
+                self.leds[p[1]] = p[4] if p[4] <= 7 else 0xFF
+                self.writes += 1
+            reply = with_sum(5, p[1], 6, p[3], self.leds[p[1]])
+        if reply:
+            self.out.append(b"\x55" + bytes(63))   # an input report in between
+            self.out.append(reply + bytes(64 - len(reply)))
+
+
+def settings_selftest():
+    mine = dict(deadzones={1: 8, 2: 7, 3: 98, 4: 97, 5: 3, 6: 4, 7: 90, 8: 91}, quick=(False, True),
+                dpad={1: 1, 4: 0}, layout=0x04, paddles={1: (0xB4, 0), 2: (0, 0)}, leds={1: 4, 2: 0xFF})
+    pad = FakePad()
+    g = Gcm(pad, leds=True)
+    g.write(mine, g.read())
+    saved = g.read()
+    assert saved == mine and not wiped(saved)
+    pad.wipe()
+    assert wiped(g.read())
+    assert restore(g, saved) == mine == g.read()
+    pad.wipe()                                          # already wiped before the flash: factory
+    w = g.read()
+    pad.wipe()
+    assert restore(g, w)["paddles"] == DEFAULTS["paddles"] and g.read() == {**DEFAULTS, "leds": {1: 0xFF, 2: 0xFF}}
+    pad.writes = 0                                      # nothing saved, settings fine: nothing written
+    assert restore(g, None) is None and pad.writes == 0
+    pad.wipe()
+    assert restore(g, None)["deadzones"] == DEADZONES
+    stock = FakePad(patched=False)                      # 130.50 -> stock: no LED command
+    gs = Gcm(stock, leds=False)
+    stock.wipe()
+    assert restore(gs, saved)["leds"] == {} and gs.read() == {**mine, "leds": {}}
 
 
 def main():
@@ -580,6 +827,9 @@ def main():
             p.add_argument("--switch", action="store_true", help="restart a running pad into the bootloader first")
             p.add_argument("--yes", action="store_true", help="do not ask before erasing")
         p.set_defaults(fn=fn)
+    p = sub.add_parser("settings")
+    p.add_argument("--fix", action="store_true", help="write the factory settings if they are wiped")
+    p.set_defaults(fn=cmd_settings)
     sub.add_parser("selftest").set_defaults(fn=cmd_selftest)
     args = ap.parse_args()
     args.fn(args)
