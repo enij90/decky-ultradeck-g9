@@ -33,7 +33,9 @@ MODELS = {
     0x1136: dict(name="Legion G9 (2026)", paddles=(1, 2, 3, 4), features=G9_FEATURES, page=GCM_DESCRIPTOR_PREFIX),
     0x1129: dict(name="Legion G7", paddles=(1, 2), features=(), page=b"\x06\x00\xff"),
 }
-UNKNOWN_MODEL = dict(name="Legion G9", paddles=(1, 2, 3, 4), features=G9_FEATURES, page=GCM_DESCRIPTOR_PREFIX)
+# Any other pad (other GameSir models share the vendor id and the GCM channel) is left alone: it is
+# only reported as unsupported. A pad opened by an explicit path (probes) gets no features.
+UNKNOWN_MODEL = dict(name="unsupported controller", paddles=(1, 2), features=(), page=None)
 
 
 def model_of(pid):
@@ -97,6 +99,12 @@ class G9Error(Exception):
     pass
 
 
+class G9Unsupported(G9Error):
+    def __init__(self, pid):
+        self.pid = f"{VENDOR_ID.lower()}:{pid:04x}"
+        super().__init__(f"controller {self.pid} is not supported yet")
+
+
 def sum8(data):
     return sum(data) & 0xFF
 
@@ -139,10 +147,34 @@ def find_pad(root="/", need=None):
         if VENDOR_ID not in uevent:
             continue
         pid = _pid(uevent)
-        model = model_of(pid)
-        if descriptor == model["page"] and (not need or need in model["features"]):
+        model = MODELS.get(pid)
+        if model and descriptor == model["page"] and (not need or need in model["features"]):
             return "/dev/" + name, pid
     return None, None
+
+
+def unsupported_pids(root="/"):
+    """Product ids of connected pads with the vendor id and a vendor HID interface (06 xx FF) that
+    are not in MODELS."""
+    base = os.path.join(root, "sys/class/hidraw")
+    found = set()
+    try:
+        names = os.listdir(base)
+    except OSError:
+        return []
+    for name in names:
+        device = os.path.join(base, name, "device")
+        try:
+            with open(os.path.join(device, "report_descriptor"), "rb") as f:
+                descriptor = f.read(3)
+            with open(os.path.join(device, "uevent")) as f:
+                uevent = f.read().upper()
+        except OSError:
+            continue
+        pid = _pid(uevent)
+        if VENDOR_ID in uevent and pid not in MODELS and descriptor[:1] == b"\x06" and descriptor[2:3] == b"\xff":
+            found.add(pid)
+    return sorted(p for p in found if p is not None)
 
 
 def find_hidraw(root="/", need=None):
@@ -160,6 +192,8 @@ class G9:
     def __init__(self, path=None, pid=None):
         self.path, self.pid = (path, pid) if path else find_pad()
         if not self.path:
+            if others := unsupported_pids():
+                raise G9Unsupported(others[0])
             raise G9Error("no Legion controller configuration interface found (is the pad in Android mode?)")
         self.model = model_of(self.pid)
         self.features = self.model["features"]

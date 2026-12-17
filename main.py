@@ -85,6 +85,8 @@ def _with_pad(work):
     try:
         with g9gcm.G9() as g9:
             return work(g9)
+    except g9gcm.G9Unsupported as e:
+        return {"connected": False, "unsupported": e.pid, "error": str(e)}
     except (g9gcm.G9Error, OSError) as e:
         decky.logger.warning("G9: %s", e)
         return {"connected": False, "error": str(e)}

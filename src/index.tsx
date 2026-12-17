@@ -25,6 +25,7 @@ type Feature = "vibration" | "macros" | "lights" | "firmware" | "button_swap";
 type State = {
   connected: boolean;
   error?: string;
+  unsupported?: string;
   model?: string;
   features?: Feature[];
   firmware?: string;
@@ -1224,7 +1225,7 @@ function Content() {
   const timers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
 
   const apply = useCallback((next: State) => {
-    if (!next.connected && next.error) toaster.toast({ title: "UltraDeck G9", body: next.error });
+    if (!next.connected && next.error && !next.unsupported) toaster.toast({ title: "UltraDeck G9", body: next.error });
     setState(next);
   }, []);
 
@@ -1257,6 +1258,21 @@ function Content() {
     return (
       <PanelSection>
         <PanelSectionRow>Reading the controller…</PanelSectionRow>
+      </PanelSection>
+    );
+  }
+
+  if (!state.connected && state.unsupported) {
+    return (
+      <PanelSection title="Legion Controller">
+        <PanelSectionRow>
+          This controller ({state.unsupported}) is not supported yet: UltraDeck G9 leaves it alone.
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <ButtonItem layout="below" onClick={refresh} disabled={busy}>
+            Try Again
+          </ButtonItem>
+        </PanelSectionRow>
       </PanelSection>
     );
   }
