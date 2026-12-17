@@ -425,6 +425,7 @@ class Updater:
                 saved = {k: ({int(a): (tuple(b) if isinstance(b, list) else b) for a, b in v.items()}
                              if isinstance(v, dict) else tuple(v) if isinstance(v, list) else v)
                          for k, v in saved.items()}
+        saved = self._g7_leds(saved, target)
         dev = _guard(g7flash.open_bootloader)
         if dev is None:
             raise FirmwareError("the G7 did not show up in its bootloader")
@@ -457,6 +458,21 @@ class Updater:
             dev.close()
         if done:
             self.log(f"G7 settings after the flash: {g7flash.describe(done)}")
+
+    def _g7_leds(self, saved, target):
+        """The stock firmware has no LED colours: they are kept in a file of ours from the last patched
+        read, and go back with the next patched install."""
+        path = os.path.join(os.path.dirname(self.settings_path), "g7_leds.json")
+        if saved and saved.get("leds"):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f:
+                json.dump({str(k): v for k, v in saved["leds"].items()}, f)
+        elif saved is not None and target == "patched":
+            try:
+                saved = dict(saved, leds={int(k): int(v) for k, v in json.loads(_read(path) or "{}").items()})
+            except (ValueError, TypeError, AttributeError):
+                pass
+        return saved
 
     def _simulate_g7(self, target, image):
         other = build_g7_image("stock" if target == "patched" else "patched", self.cache_dir, lambda *a: None)

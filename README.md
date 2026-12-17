@@ -127,7 +127,7 @@ app can recover it. That needs the chip's download mode (MaskROM) and extra hard
 On the G7 only the main chip is rewritten (130.09 ↔ 130.50, the left chip must be 2.1: otherwise
 update it with the Legion app first). Every flash, also the Legion app's, wipes the G7's dead zones,
 trigger ranges, Quick Trigger, paddles and LED colors. The plugin reads them before and writes them
-back after; a field that was already wiped gets its factory value. With the patched firmware L4, R4,
+back after; a field that was already wiped gets its factory value. The stock firmware has no LED colors, so the plugin keeps them and puts them back with the next patched install. With the patched firmware L4, R4,
 M and Screenshot become buttons of their own (`BTN_TRIGGER_HAPPY1`–`4`), which need an InputPlumber
 profile for the G7 to reach Steam.
 
