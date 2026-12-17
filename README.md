@@ -42,13 +42,17 @@ needs the plugin running.
 |---------|-------------|----------|-------------------------------------------|
 | G9 2025 | `3537:1134` | tested   | tested, stock ↔ patched                   |
 | G9 2026 | `3537:1136` | untested | experimental, never tried on a controller |
-| G7      | `3537:1129` | untested | not available                             |
+| G7      | `3537:1129` | untested | stock ↔ patched; the flasher is tested on a G7, the plugin not yet |
 
 The G7 has fewer settings than the G9, as in the Legion app: dead zones, quick trigger, d-pad
-options, A↔B/X↔Y swap and the two paddles L4/R4. It has no lights, vibration level or macros, and
-the plugin shows only what it has.
+options, A↔B/X↔Y swap and the two paddles L4/R4. It has no vibration level or macros, and the
+plugin shows only what it has. It also has:
 
-The controller must be in Android mode (blue light). From Xbox or DS5 mode, hold View + Menu for
+- **Calibrate Sticks and Triggers** (General): the same calibration as Start + Select + Home on the
+  controller. It also puts the dead zones back to 5/100 and 5–95;
+- with the patched firmware (130.50), a color for the Legion and M LEDs (General → Lights).
+
+The G9 must be in Android mode (blue light). From Xbox or DS5 mode, hold View + Menu for
 2 seconds.
 
 ## Systems
@@ -119,6 +123,13 @@ for a few tens of seconds: use the touch screen, and do not unplug the controlle
 tablet. If an update is interrupted, the controller stays in its bootloader: the plugin finds it there
 and offers to resume. If the controller no longer starts at all, neither this plugin nor the Legion
 app can recover it. That needs the chip's download mode (MaskROM) and extra hardware.
+
+On the G7 only the main chip is rewritten (130.09 ↔ 130.50, the left chip must be 2.1: otherwise
+update it with the Legion app first). Every flash, also the Legion app's, wipes the G7's dead zones,
+trigger ranges, Quick Trigger, paddles and LED colors. The plugin reads them before and writes them
+back after; a field that was already wiped gets its factory value. With the patched firmware L4, R4,
+M and Screenshot become buttons of their own (`BTN_TRIGGER_HAPPY1`–`4`), which need an InputPlumber
+profile for the G7 to reach Steam.
 
 With a G9 2026 connected, the Firmware section marks the install as experimental and shows an **I
 Understand the Risk** toggle: the install button stays disabled until it is on.
