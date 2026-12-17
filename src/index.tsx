@@ -27,6 +27,7 @@ type State = {
   error?: string;
   unsupported?: string;
   model?: string;
+  pid?: string;
   features?: Feature[];
   firmware?: string;
   gcm?: string;
@@ -1051,8 +1052,8 @@ const G7_COLORS: { data: number; label: string }[] = [
 function G7LightsSection({ state, write }: { state: State; write: (key: keyof State, value: number) => void }) {
   if (!state.features?.includes("g7_leds")) {
     return (
-      <PanelSection title="Lights">
-        <PanelSectionRow>The Legion and M LED colors need the patched firmware (Firmware below).</PanelSectionRow>
+      <PanelSection>
+        <PanelSectionRow>The Legion and M LED colors need the patched firmware (General → Firmware).</PanelSectionRow>
       </PanelSection>
     );
   }
@@ -1067,7 +1068,7 @@ function G7LightsSection({ state, write }: { state: State; write: (key: keyof St
     </PanelSectionRow>
   );
   return (
-    <PanelSection title="Lights">
+    <PanelSection>
       {pick("led_legion", "Legion Button")}
       {pick("led_m", "M Button")}
     </PanelSection>
@@ -1424,6 +1425,7 @@ function Content() {
 
   // Older backends send no features: everything shows, as for a G9.
   const has = (f: Feature) => !state.features || state.features.includes(f);
+  const g7 = state.pid === "3537:1129";
 
   const buttons = (
     <>
@@ -1480,22 +1482,16 @@ function Content() {
           </ButtonItem>
         </PanelSectionRow>
       </PanelSection>
-      {has("calibration") && <G7LightsSection state={state} write={(k, v) => write(k, v)} />}
-      {has("calibration") && (
-        <PanelSection title="Sticks">
-          <PanelSectionRow>
-            <ButtonItem layout="below" onClick={() => showModal(<CalibrationModal done={apply} />)}>
-              Calibrate Sticks and Triggers
-            </ButtonItem>
-          </PanelSectionRow>
-        </PanelSection>
-      )}
       {has("firmware") && <FirmwareSection title="Firmware" />}
     </>
   );
 
   const tabs = [
-    ...(has("lights") ? [{ id: "lights", title: "Lights", icon: <FaLightbulb />, content: <LightsSection /> }] : []),
+    ...(has("lights")
+      ? [{ id: "lights", title: "Lights", icon: <FaLightbulb />, content: <LightsSection /> }]
+      : g7
+        ? [{ id: "lights", title: "Lights", icon: <FaLightbulb />, content: <G7LightsSection state={state} write={(k, v) => write(k, v)} /> }]
+        : []),
     {
       id: "triggers",
       title: "Triggers",
@@ -1517,6 +1513,13 @@ function Content() {
         <PanelSection>
           {range("left_stick_inner", "left_stick_outer", "Left Stick Dead Zone")}
           {range("right_stick_inner", "right_stick_outer", "Right Stick Dead Zone")}
+          {has("calibration") && (
+            <PanelSectionRow>
+              <ButtonItem layout="below" onClick={() => showModal(<CalibrationModal done={apply} />)}>
+                Calibrate Sticks and Triggers
+              </ButtonItem>
+            </PanelSectionRow>
+          )}
         </PanelSection>
       ),
     },
