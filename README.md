@@ -48,8 +48,8 @@ The G7 has fewer settings than the G9, as in the Legion app: dead zones, quick t
 options, A↔B/X↔Y swap and the two paddles L4/R4. It has no vibration level or macros, and the
 plugin shows only what it has. It also has:
 
-- **Calibrate Sticks and Triggers** (Sticks tab): the same calibration as Start + Select + Home on
-  the controller. It also puts the dead zones back to 5/100 and 5–95;
+- **How to Calibrate Sticks and Triggers** (Sticks tab): the steps of the calibration on the
+  controller (Start + Select + Home). It can't be started from the plugin: that hangs the G7;
 - with the patched firmware (130.50), a color for the Legion and M LEDs (Lights tab).
 
 The G9 must be in Android mode (blue light). From Xbox or DS5 mode, hold View + Menu for

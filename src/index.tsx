@@ -1075,56 +1075,17 @@ function G7LightsSection({ state, write }: { state: State; write: (key: keyof St
   );
 }
 
-// G7 stick calibration over GCM 0C (as Start + Select + Home on the pad): centres, then ranges, then save.
-function CalibrationModal({ closeModal, done }: { closeModal?: () => void; done: (s: State) => void }) {
-  const [step, setStep] = useState<0 | 1>(0);
-  const [busy, setBusy] = useState(false);
-  const send = async (n: 1 | 2) => {
-    setBusy(true);
-    try {
-      const s = await setSetting("calibration", n);
-      if (!s.connected) {
-        toaster.toast({ title: "UltraDeck G9", body: s.error ?? "Controller not found" });
-        closeModal?.();
-        return;
-      }
-      if (n === 1) setStep(1);
-      else {
-        done(s);
-        closeModal?.();
-      }
-    } finally {
-      setBusy(false);
-    }
-  };
+// G7 stick calibration: only on the pad. GCM 0C hangs the controller (it waits inside the USB handler).
+function CalibrationModal({ closeModal }: { closeModal?: () => void }) {
   return (
-    <ModalRoot bHideCloseIcon={step === 1} bDisableBackgroundDismiss onCancel={() => step === 0 && closeModal?.()}>
-      <div style={{ padding: "8px 4px", display: "flex", flexDirection: "column", gap: 16 }}>
+    <ModalRoot onCancel={() => closeModal?.()}>
+      <div style={{ padding: "8px 4px", display: "flex", flexDirection: "column", gap: 12 }}>
         <div style={{ fontSize: 24, fontWeight: "bold" }}>Stick Calibration</div>
-        {step === 0 ? (
-          <>
-            <div>
-              Leave both sticks and both triggers at rest, then press Start (with A or on the touch screen) without
-              touching them: their centres are taken at that moment.
-            </div>
-            <div style={{ fontSize: 14, opacity: 0.8 }}>
-              The dead zones go back to 5/100 for the sticks and 5–95 for the triggers.
-            </div>
-            <DialogButton disabled={busy} onClick={() => send(1)}>
-              Start
-            </DialogButton>
-          </>
-        ) : (
-          <>
-            <div>
-              Turn both sticks round the edge a few times and pull both triggers fully. Then press Save (with A or on
-              the touch screen).
-            </div>
-            <DialogButton disabled={busy} onClick={() => send(2)}>
-              Save
-            </DialogButton>
-          </>
-        )}
+        <div>1. Hold Start + Select + Home for about 2 seconds, until the LEDs change.</div>
+        <div>2. With sticks and triggers at rest, press A.</div>
+        <div>3. Turn both sticks round the edge a few times and pull both triggers fully.</div>
+        <div>4. Press A to save. The dead zones go back to 5/100 for the sticks and 5–95 for the triggers.</div>
+        <DialogButton onClick={() => closeModal?.()}>Close</DialogButton>
       </div>
     </ModalRoot>
   );
@@ -1515,8 +1476,8 @@ function Content() {
           {range("right_stick_inner", "right_stick_outer", "Right Stick Dead Zone")}
           {has("calibration") && (
             <PanelSectionRow>
-              <ButtonItem layout="below" onClick={() => showModal(<CalibrationModal done={apply} />)}>
-                Calibrate Sticks and Triggers
+              <ButtonItem layout="below" onClick={() => showModal(<CalibrationModal />)}>
+                How to Calibrate Sticks and Triggers
               </ButtonItem>
             </PanelSectionRow>
           )}

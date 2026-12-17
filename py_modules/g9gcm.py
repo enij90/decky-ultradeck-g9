@@ -474,7 +474,10 @@ class G9:
         p = self.request(body + [sum8(body)], self._standard(0x05, 0x08))
         return list(p[5:8])
 
-    # ---- G7: LEDs (patched firmware) and stick calibration ----
+    # ---- G7: LEDs (patched firmware) ----
+    # No calibration command: GCM 0C 01 01 runs the calibration inside the USB handler, which waits
+    # for an ADC/DMA flag that never comes there, and the pad hangs (tested 2026-12-17). The plugin
+    # only explains the calibration on the pad (Start + Select + Home).
 
     def check_g7_leds(self):
         """Adds the LED feature when the G7 runs our firmware (stock ignores 05)."""
@@ -490,16 +493,6 @@ class G9:
             raise G9Error(f"LED colour {colour}: 0-7 or 255")
         body = [0x05, led, 0x06, 0x01, colour]
         self.request(body + [sum8(body)], self._standard(0x05, led))
-
-    def calibrate(self, step):
-        """G7 firmware, GCM 0C: `0C 01 01` takes the centres of the sticks at rest and puts the dead
-        zones back to 5/100 and 5-95, then the pad records the sticks' and triggers' ranges;
-        `0C 01 02` saves. The pad does not reply."""
-        if "calibration" not in self.features or step not in (1, 2):
-            raise G9Error("calibration not available on this controller")
-        with self.lock:
-            self._drain()
-            os.write(self.fd, b"\x00" + bytes([0x0C, 0x01, step]))
 
     # ---- everything at once ----
 
@@ -546,8 +539,6 @@ class G9:
             if "g7_leds" not in self.features:
                 raise G9Error("the LED colours need the patched G7 firmware")
             self.set_g7_led(G7_LED_BY_KEY[key], int(value))
-        elif key == "calibration":
-            self.calibrate(int(value))
         else:
             raise G9Error(f"unknown setting {key}")
 
