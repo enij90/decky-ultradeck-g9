@@ -17,6 +17,8 @@ import threading
 import time
 import urllib.request
 
+import g7flash
+import g7fw
 import g9flash
 import g9fw
 
@@ -31,7 +33,10 @@ PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PATCHED_SHA256 = {
     "2025": "26fec09042162c09aa80fe9878034ba1ef2ec521ed29c667ef0fa3aede014e60",
     "2026": "b2eecd8d58fcf4184d6e99cd73dc120f7d4e0c755fb1fa0ba534e44bfaccf3bf",
+    "g7": g7fw.PATCHED_SHA256,
 }
+G7 = "g7"
+MODELS = ("2025", "2026", G7)
 TARGETS = ("patched", "stock")
 
 # The patched firmware adds M (and the paddles) as buttons of their own; M is BTN_TRIGGER_HAPPY3.
@@ -125,18 +130,43 @@ def inputplumber_profile(pid):
     return dict(profile=True, buttons=None)
 
 
+def _g7_found():
+    """[(mode, pid)] of the G7s on USB, running or in their bootloader."""
+    boot = [d for d in g7flash.usb_devices(g7flash.BOOT_VID, g7flash.BOOT_PID)
+            if g7flash.product(d).lower() == g7flash.BOOT_NAME]
+    return ([("running", g7flash.PID)] * len(g7flash.usb_devices(g7flash.VID, g7flash.PID))
+            + [("bootloader", g7flash.BOOT_PID)] * len(boot))
+
+
+def _detect_g7(out, mode):
+    out.update(model=G7, mode=mode,
+               pid=f"{g7flash.VID:04x}:{g7flash.PID:04x}" if mode == "running"
+               else f"{g7flash.BOOT_VID:04x}:{g7flash.BOOT_PID:04x}")
+    if mode == "bootloader":
+        out["hidraw"] = True  # the bootloader is reached through usbfs, not hidraw
+        return out
+    out["hidraw"] = g7flash.app_node() is not None
+    out["patched"] = patched_buttons(g7flash.PID)
+    out["inputplumber"] = inputplumber_profile(g7flash.PID)
+    return out
+
+
 def detect():
     """What is connected: model, running or in its bootloader, patched or not."""
+    g7 = _g7_found()
     try:
         found = g9flash.interfaces()
     except OSError:
         found = []
     usb = [p for p in _usb_pids() if any(p in (m["app"], m["dfu"]) for m in g9flash.MODELS.values())]
     pids = sorted({d["pid"] for d in found} | set(usb))
-    out = dict(connected=bool(pids), multiple=len(pids) > 1, model=None, mode=None, pid=None,
+    count = len(pids) + len(g7)
+    out = dict(connected=count > 0, multiple=count > 1, model=None, mode=None, pid=None,
                patched=None, hidraw=False, inputplumber=None, flash_enabled=FLASH_ENABLED)
-    if len(pids) != 1:
+    if count != 1:
         return out
+    if g7:
+        return _detect_g7(out, g7[0][0])
     pid = pids[0]
     model = g9flash.model_of(pid)
     m = g9flash.MODELS[model]
@@ -181,9 +211,47 @@ def official_zip(model, cache_dir, report):
     return path
 
 
+def g7_official_zip(cache_dir, report):
+    os.makedirs(cache_dir, exist_ok=True)
+    path = os.path.join(cache_dir, g7fw.zip_name(g7fw.STOCK_VERSION))
+    raw = _read(path, "rb")
+    if raw is not None and hashlib.sha256(raw).hexdigest() == g7fw.ZIP_SHA256:
+        return path
+    report("downloading", "Downloading the official firmware from Lenovo")
+    try:
+        data = _urlopen(g7fw.stock_url()).read()
+    except OSError as e:
+        raise FirmwareError(f"download failed: {e}") from None
+    if hashlib.sha256(data).hexdigest() != g7fw.ZIP_SHA256:
+        raise FirmwareError("the downloaded firmware is not the official one (hash mismatch): not used")
+    with open(path + ".tmp", "wb") as f:
+        f.write(data)
+    os.replace(path + ".tmp", path)
+    return path
+
+
+def build_g7_image(target, cache_dir, report):
+    """The G7's main MCU image (G6C_ISP.bin): official, or with patches/g7, hash-checked."""
+    files = _guard(g7fw.read_stock, g7_official_zip(cache_dir, report))
+    report("building", "Checking the firmware" if target == "stock" else "Applying the patches")
+    image = files[g7fw.MAIN]
+    if target == "patched":
+        paths = [os.path.join(PLUGIN_ROOT, "patches", name, "edits.txt") for name in g7fw.PATCHES]
+        image = _guard(g7fw.apply_edits, image, [e for p in paths for e in _guard(g7fw.read_edits, p)])[0]
+    want = PATCHED_SHA256[G7] if target == "patched" else g7fw.SHA256[g7fw.MAIN]
+    if hashlib.sha256(image).hexdigest() != want:
+        raise FirmwareError(f"the {target} image does not have the expected hash: not flashed")
+    problems = g7flash.image_problems(image)
+    if problems:
+        raise FirmwareError(f"the {target} image failed its checks: {'; '.join(problems)}")
+    return image
+
+
 def build_image(model, target, cache_dir, report):
     """ota.bin bytes for the model: the official image, or with the patches. Checked against the
     hash table, then by g9flash's own image checks (stock loader, stock header, right model)."""
+    if model == G7:
+        return build_g7_image(target, cache_dir, report)
     stock_zip = official_zip(model, cache_dir, report)
     report("building", "Checking the firmware" if target == "stock" else "Applying the patches")
     g9fw.M = g9fw.MODELS[model]
@@ -249,7 +317,7 @@ class Updater:
         """Start the job. before() pauses the plugin's own writes to the pad, after() resumes them."""
         if target not in TARGETS:
             raise FirmwareError("unknown firmware")
-        if model not in g9flash.MODELS:
+        if model not in MODELS:
             raise FirmwareError("unknown model")
         with self.lock:
             if self.active:
@@ -264,7 +332,9 @@ class Updater:
             image = build_image(model, target, self.cache_dir, self._report)
             before()
             paused = True
-            if FLASH_ENABLED:
+            if model == G7:
+                self._flash_g7(target, image) if FLASH_ENABLED else self._simulate_g7(target, image)
+            elif FLASH_ENABLED:
                 self._flash(model, target, image)
             else:
                 self._simulate(model, target, image)
@@ -321,6 +391,89 @@ class Updater:
         if not g9flash.wait("app", g9flash.PAGE_APP, 15):
             raise FirmwareError("the firmware is written, but the controller did not come back within "
                                 "15 s: unplug it and plug it in again")
+
+    def _g7_progress(self, fraction):
+        if self.state["phase"] != "flashing":
+            self._report("flashing", "Writing the firmware")
+        self._progress(fraction)
+
+    def _flash_g7(self, target, image):
+        """As `g7flash.py flash --switch`: left chip check, settings saved, bootloader, settings back."""
+        saved, patched_now = None, False
+        if g7flash.usb_devices(g7flash.VID, g7flash.PID):
+            v = g7flash.pad_versions()
+            if not v or v["left"] != g7flash.LEFT_OK:
+                raise FirmwareError(f"the G7's left chip must be {g7flash.LEFT_OK} (it is "
+                                    f"{v['left'] if v else 'unknown'}): update it with the Legion app first")
+            patched_now = v["main"] == g7flash.PATCHED
+            node = g7flash.app_node()
+            if node:
+                dev = g7flash.Hidraw(node)
+                try:
+                    saved = g7flash.Gcm(dev, leds=patched_now).read()
+                    self.log(f"G7 settings saved: {g7flash.describe(saved)}")
+                except IOError as e:
+                    self.log(f"G7 settings could not be read ({e}): checked after the flash")
+                finally:
+                    dev.close()
+            self._remember(dict(model=G7, target=target, settings=saved))
+            self._report("switching", "Restarting the controller into its bootloader")
+            _guard(g7flash.switch)
+        else:
+            saved = (self.last_attempt() or {}).get("settings")
+            if saved:  # JSON keys are strings
+                saved = {k: ({int(a): (tuple(b) if isinstance(b, list) else b) for a, b in v.items()}
+                             if isinstance(v, dict) else tuple(v) if isinstance(v, list) else v)
+                         for k, v in saved.items()}
+        dev = _guard(g7flash.open_bootloader)
+        if dev is None:
+            raise FirmwareError("the G7 did not show up in its bootloader")
+        self._remember(dict(model=G7, target=target, settings=saved))
+        self._report("checking", "Talking to the bootloader")
+        try:
+            g7flash.Bootloader(dev, log=lambda m: self.log(f"G7 bootloader: {m}")).update(
+                image, lambda: True, self._g7_progress)
+        finally:
+            dev.close()
+        self.state["blocks"] = 1
+        self._report("restarting", "Waiting for the controller to start again")
+        if not g7flash.wait_for(g7flash.VID, g7flash.PID, 15):
+            raise FirmwareError("the firmware is written, but the controller did not come back within 15 s: "
+                                "unplug it and plug it in again")
+        self._remember(None)
+        time.sleep(1.0)
+        self._report("settings", "Putting the controller settings back")
+        node = g7flash.app_node()
+        if not node:
+            raise FirmwareError("the firmware is written, but the controller's settings interface did not "
+                                "come back: check the dead zones and paddles in the General tab")
+        dev = g7flash.Hidraw(node)
+        try:
+            done = g7flash.restore(g7flash.Gcm(dev, leds=target == "patched"), saved)
+        except IOError as e:
+            raise FirmwareError(f"the firmware is written, but the settings could not be put back ({e}): "
+                                "Factory Defaults in the General tab resets them") from None
+        finally:
+            dev.close()
+        if done:
+            self.log(f"G7 settings after the flash: {g7flash.describe(done)}")
+
+    def _simulate_g7(self, target, image):
+        other = build_g7_image("stock" if target == "patched" else "patched", self.cache_dir, lambda *a: None)
+        self._report("switching", "Test mode: simulating the restart into the bootloader")
+        time.sleep(2)
+        check, _ = g7flash.power_cut_check(image)
+        sim = g7flash.Simulator(other, check)
+
+        def progress(fraction):
+            self._g7_progress(fraction)
+            time.sleep(0.02)
+
+        g7flash.Bootloader(sim, log=lambda m: self.log(f"G7 simulated bootloader: {m}")).update(
+            image, lambda: True, progress)
+        if bytes(sim.flash[:len(image)]) != image:
+            raise FirmwareError("simulation: the image was not written as expected")
+        self.state["blocks"] = 1
 
     def _simulate(self, model, target, image):
         """Test mode: the same Bootloader code against g9flash's simulator, from the other image."""

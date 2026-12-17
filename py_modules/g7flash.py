@@ -40,7 +40,7 @@ Safety:
   python3 g7flash.py probe                        G7 interfaces and firmware version (writes nothing)
   python3 g7flash.py switch --yes                 restart the pad into its bootloader
   python3 g7flash.py flash IMAGE [--switch]       IMAGE: G6C_ISP.bin or a legion-g7 zip
-  python3 g7flash.py settings [--fix]             the settings a flash wipes; --fix resets them if wiped
+  python3 g7flash.py settings [--fix]             the settings a flash wipes; --fix resets the broken ones
   python3 g7flash.py dryrun IMAGE                 simulate a flash, power cuts and errors included
   python3 g7flash.py selftest
 
@@ -454,10 +454,33 @@ def with_sum(*body):
     return bytes(list(body) + [sum8(body)])
 
 
+def broken(s):
+    """The fields in the state the bootloader leaves them (or otherwise unusable)."""
+    out = {f"deadzones.{z}" for z, (lo, hi) in DEADZONE_RANGE.items() if not lo <= s["deadzones"][z] <= hi}
+    out |= {f"dpad.{f}" for f, v in s["dpad"].items() if v not in (0, 1)}
+    out |= {f"paddles.{n}" for n, v in s["paddles"].items() if 0xFF in v}
+    if s["layout"] not in LAYOUTS:
+        out.add("layout")
+    if any(f"deadzones.{z}" in out for z in (5, 6, 7, 8)):   # trigger page wiped: Quick Trigger reads on
+        out.add("quick")
+    return out
+
+
 def wiped(s):
-    """True for settings in the state the bootloader leaves them (or otherwise unusable)."""
-    return (any(not lo <= s["deadzones"][z] <= hi for z, (lo, hi) in DEADZONE_RANGE.items())
-            or any(v not in (0, 1) for v in s["dpad"].values()) or s["layout"] not in LAYOUTS)
+    return bool(broken(s))
+
+
+def repaired(s):
+    """`s` with only its broken fields set to the factory values."""
+    bad = broken(s)
+    t = dict(s, deadzones=dict(s["deadzones"]), dpad=dict(s["dpad"]), paddles=dict(s["paddles"]))
+    for f in bad:
+        k, _, i = f.partition(".")
+        if i:
+            t[k][int(i)] = DEFAULTS[k][int(i)]
+        else:
+            t[k] = DEFAULTS[k]
+    return t
 
 
 def describe(s):
@@ -466,7 +489,7 @@ def describe(s):
                      for n, v in s["paddles"].items())
     leds = "".join(f", {'Legion' if l == 1 else 'M'} LED {'mode' if c == 0xFF else c}" for l, c in s["leds"].items())
     return (f"sticks {dz[1]}/{dz[3]} {dz[2]}/{dz[4]}, triggers {dz[5]}-{dz[7]} {dz[6]}-{dz[8]}, "
-            f"Quick Trigger {'/'.join('on' if q else 'off' for q in s['quick'])}, {pads}{leds}")
+            f"Quick Trigger {'/'.join('on' if q else 'off' for q in s['quick'])}, layout {s['layout']:02x}, {pads}{leds}")
 
 
 class Gcm:
@@ -522,12 +545,12 @@ class Gcm:
 
 
 def restore(gcm, saved):
-    """After a flash: the saved settings, or the factory ones if they were already wiped. None if
-    there was nothing to do (no saved settings and the pad's look fine)."""
+    """After a flash: the saved settings, with factory values only in the fields that were already
+    broken. None if there was nothing to do (no saved settings and the pad's look fine)."""
     now = gcm.read()
     if saved is None and not wiped(now):
         return None
-    target = dict(DEFAULTS) if saved is None or wiped(saved) else dict(saved)
+    target = repaired(now if saved is None else saved)
     target["leds"] = {l: c for l, c in (saved or {}).get("leds", {}).items() if gcm.leds and (c <= 7 or c == 0xFF)}
     return gcm.write(target, now)
 
@@ -612,7 +635,7 @@ def cmd_flash(a):
         try:
             saved = Gcm(dev, leds=v["main"] == PATCHED).read()
             print(f"settings now: {describe(saved)}"
-                  + (" (already wiped: the factory ones go back after the flash)" if wiped(saved) else ""))
+                  + (f" (broken: {', '.join(sorted(broken(saved)))}; factory values go back there)" if wiped(saved) else ""))
         except IOError as e:
             print(f"could not read the settings ({e}): after the flash they are checked and, if wiped, reset")
         finally:
@@ -664,7 +687,9 @@ def fix_settings(saved, patched):
     if done is None:
         print("settings: fine, nothing written")
     else:
-        print(f"settings {'restored' if saved and not wiped(saved) else 'set to factory'}: {describe(done)}")
+        bad = broken(saved) if saved else set()
+        print(f"settings {'restored' if saved else 'repaired'}: {describe(done)}"
+              + (f" (factory: {', '.join(sorted(bad))})" if bad else ""))
 
 
 def cmd_settings(a):
@@ -680,7 +705,8 @@ def cmd_settings(a):
         s = Gcm(dev, leds=v and v[0] == PATCHED).read()
     finally:
         dev.close()
-    print(describe(s) + (" (wiped: `settings --fix` writes the factory ones)" if wiped(s) else ""))
+    print(describe(s) + (f" (broken: {', '.join(sorted(broken(s)))}; `settings --fix` resets only those)"
+                         if wiped(s) else ""))
 
 
 def simulate(old, new, fail=()):
@@ -806,6 +832,14 @@ def settings_selftest():
     assert restore(g, None) is None and pad.writes == 0
     pad.wipe()
     assert restore(g, None)["deadzones"] == DEADZONES
+    g.write(mine, g.read())                             # only the layout broken: the rest stays mine
+    pad.layout = 0xFF
+    one = g.read()
+    assert broken(one) == {"layout"}
+    pad.wipe()
+    assert restore(g, one) == {**mine, "layout": DEFAULTS["layout"]}
+    pad.wipe()                                          # --fix on a wiped pad: factory everywhere
+    assert restore(g, None)["paddles"] == DEFAULTS["paddles"]
     stock = FakePad(patched=False)                      # 130.50 -> stock: no LED command
     gs = Gcm(stock, leds=False)
     stock.wipe()
@@ -828,7 +862,7 @@ def main():
             p.add_argument("--yes", action="store_true", help="do not ask before erasing")
         p.set_defaults(fn=fn)
     p = sub.add_parser("settings")
-    p.add_argument("--fix", action="store_true", help="write the factory settings if they are wiped")
+    p.add_argument("--fix", action="store_true", help="write factory values into the broken fields only")
     p.set_defaults(fn=cmd_settings)
     sub.add_parser("selftest").set_defaults(fn=cmd_selftest)
     args = ap.parse_args()

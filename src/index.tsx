@@ -20,7 +20,7 @@ import { FaGamepad, FaLightbulb } from "react-icons/fa";
 import { LuGamepad2 } from "react-icons/lu";
 import { TbAdjustmentsHorizontal } from "react-icons/tb";
 
-type Feature = "vibration" | "macros" | "lights" | "firmware" | "button_swap";
+type Feature = "vibration" | "macros" | "lights" | "firmware" | "button_swap" | "calibration" | "g7_leds";
 
 type State = {
   connected: boolean;
@@ -44,6 +44,8 @@ type State = {
   dpad_diagonal_lock?: boolean;
   left_stick_dpad_swap?: boolean;
   layout_swapped?: boolean;
+  led_legion?: number;
+  led_m?: number;
 };
 
 const getState = callable<[], State>("get_state");
@@ -932,7 +934,7 @@ type FirmwareJob = {
 type Firmware = {
   connected: boolean;
   multiple: boolean;
-  model: "2025" | "2026" | null;
+  model: "2025" | "2026" | "g7" | null;
   mode: "running" | "bootloader" | null;
   pid: string | null;
   patched: boolean | null;
@@ -950,6 +952,7 @@ const installFirmware = callable<[model: string, target: Target], { job: Firmwar
 );
 
 const EXPERIMENTAL = "Experimental, never tried on a controller";
+const padName = (model: string | null) => (model === "g7" ? "Legion G7" : `G9 ${model}`);
 const TARGET_NAMES: Record<Target, string> = {
   patched: "Patched Firmware",
   stock: "Stock Lenovo Firmware",
@@ -987,7 +990,7 @@ function FlashModal({ closeModal, model, target }: { closeModal?: () => void; mo
     >
       <div style={{ padding: "8px 4px", display: "flex", flexDirection: "column", gap: 16, minHeight: "50vh" }}>
         <div style={{ fontSize: 24, fontWeight: "bold" }}>
-          G9 {model}: {TARGET_NAMES[target]}
+          {padName(model)}: {TARGET_NAMES[target]}
           {model === "2026" && <div style={{ fontSize: 14, color: "#ffb84d" }}>{EXPERIMENTAL}</div>}
         </div>
         {busy && (
@@ -1032,6 +1035,100 @@ function FlashModal({ closeModal, model, target }: { closeModal?: () => void; mo
   );
 }
 
+// G7 with the patched firmware: Legion and M LEDs, one of the 3-bit RGB colours or following the mode.
+const G7_COLORS: { data: number; label: string }[] = [
+  { data: 255, label: "Follow the Mode" },
+  { data: 0, label: "Off" },
+  { data: 1, label: "Red" },
+  { data: 2, label: "Green" },
+  { data: 4, label: "Blue" },
+  { data: 3, label: "Yellow" },
+  { data: 5, label: "Pink" },
+  { data: 6, label: "Cyan" },
+  { data: 7, label: "White" },
+];
+
+function G7LightsSection({ state, write }: { state: State; write: (key: keyof State, value: number) => void }) {
+  if (!state.features?.includes("g7_leds")) {
+    return (
+      <PanelSection title="Lights">
+        <PanelSectionRow>The Legion and M LED colors need the patched firmware (Firmware below).</PanelSectionRow>
+      </PanelSection>
+    );
+  }
+  const pick = (key: "led_legion" | "led_m", label: string) => (
+    <PanelSectionRow>
+      <DropdownItem
+        label={label}
+        rgOptions={G7_COLORS}
+        selectedOption={state[key] ?? 255}
+        onChange={(o) => write(key, o.data)}
+      />
+    </PanelSectionRow>
+  );
+  return (
+    <PanelSection title="Lights">
+      {pick("led_legion", "Legion Button")}
+      {pick("led_m", "M Button")}
+    </PanelSection>
+  );
+}
+
+// G7 stick calibration over GCM 0C (as Start + Select + Home on the pad): centres, then ranges, then save.
+function CalibrationModal({ closeModal, done }: { closeModal?: () => void; done: (s: State) => void }) {
+  const [step, setStep] = useState<0 | 1>(0);
+  const [busy, setBusy] = useState(false);
+  const send = async (n: 1 | 2) => {
+    setBusy(true);
+    try {
+      const s = await setSetting("calibration", n);
+      if (!s.connected) {
+        toaster.toast({ title: "UltraDeck G9", body: s.error ?? "Controller not found" });
+        closeModal?.();
+        return;
+      }
+      if (n === 1) setStep(1);
+      else {
+        done(s);
+        closeModal?.();
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <ModalRoot bHideCloseIcon={step === 1} bDisableBackgroundDismiss onCancel={() => step === 0 && closeModal?.()}>
+      <div style={{ padding: "8px 4px", display: "flex", flexDirection: "column", gap: 16 }}>
+        <div style={{ fontSize: 24, fontWeight: "bold" }}>Stick Calibration</div>
+        {step === 0 ? (
+          <>
+            <div>
+              Leave both sticks and both triggers at rest, then press Start (with A or on the touch screen) without
+              touching them: their centres are taken at that moment.
+            </div>
+            <div style={{ fontSize: 14, opacity: 0.8 }}>
+              The dead zones go back to 5/100 for the sticks and 5–95 for the triggers.
+            </div>
+            <DialogButton disabled={busy} onClick={() => send(1)}>
+              Start
+            </DialogButton>
+          </>
+        ) : (
+          <>
+            <div>
+              Turn both sticks round the edge a few times and pull both triggers fully. Then press Save (with A or on
+              the touch screen).
+            </div>
+            <DialogButton disabled={busy} onClick={() => send(2)}>
+              Save
+            </DialogButton>
+          </>
+        )}
+      </div>
+    </ModalRoot>
+  );
+}
+
 // Firmware status and update. In the General tab under its own title; on the "Controller not found"
 // screen without one, so an update interrupted in the bootloader can be resumed.
 function FirmwareSection({ title }: { title?: string }) {
@@ -1055,6 +1152,8 @@ function FirmwareSection({ title }: { title?: string }) {
   if (!fw) return <PanelSection title={title}><PanelSectionRow>Looking for the controller…</PanelSectionRow></PanelSection>;
 
   const model = fw.model;
+  const g7 = model === "g7";
+  const name = padName(model);
   const experimental = model === "2026";
   const locked = experimental && !risk;
   const canFlash = !!model && fw.hidraw && !fw.multiple && !fw.job.active;
@@ -1085,7 +1184,10 @@ function FirmwareSection({ title }: { title?: string }) {
             <div>
               The official firmware is downloaded from Lenovo and checked
               {target === "patched" ? ", the patches are applied and the result is checked" : ""}. Then the
-              controller restarts into its bootloader and only the parts that change are rewritten.
+              controller restarts into its bootloader and{" "}
+              {g7
+                ? "its main chip is rewritten. Dead zones, triggers, paddles and LED colours are read first and written back afterwards."
+                : "only the parts that change are rewritten."}
             </div>
             <div>
               During the update the lights and the controller settings are paused, and the controller disappears for a
@@ -1108,10 +1210,10 @@ function FirmwareSection({ title }: { title?: string }) {
   const status = !fw.connected
     ? "Controller not found. Connect it in Android mode (blue light)."
     : fw.multiple
-      ? "More than one G9 is connected: leave only one."
+      ? "More than one controller is connected: leave only one."
       : fw.mode === "bootloader"
-        ? `G9 ${model} waiting in its bootloader (${fw.pid})`
-        : `G9 ${model} (${fw.pid}) · ${
+        ? `${name} waiting in its bootloader (${fw.pid})`
+        : `${name} (${fw.pid}) · ${
             fw.patched === true ? "patched firmware" : fw.patched === false ? "stock firmware" : "firmware not recognised"
           }`;
 
@@ -1120,7 +1222,7 @@ function FirmwareSection({ title }: { title?: string }) {
     fw.mode === "running" && ip && (!ip.profile || ip.buttons === false)
       ? !ip.profile
         ? `InputPlumber on this system has no profile for this controller (${fw.pid}): with the patched firmware the paddles and M do not reach Steam.`
-        : "InputPlumber's map for this controller has no entries for the paddles and M (BTN_TRIGGER_HAPPY1–3): with the patched firmware they do not reach Steam."
+        : `InputPlumber's map for this controller has no entries for the paddles and M (BTN_TRIGGER_HAPPY1–${g7 ? 4 : 3}): with the patched firmware they do not reach Steam.`
       : null;
 
   const resumeOrder: Target[] =
@@ -1189,8 +1291,9 @@ function FirmwareSection({ title }: { title?: string }) {
       )}
       <PanelSectionRow>
         <div style={{ fontSize: 12, opacity: 0.8 }}>
-          Patched firmware: the back paddles and M become buttons of their own, and each grip LED gets its own
-          color.
+          {g7
+            ? "Patched firmware: L4, R4, M and Screenshot become buttons of their own, and the Legion and M LEDs get a color of their own."
+            : "Patched firmware: the back paddles and M become buttons of their own, and each grip LED gets its own color."}
         </div>
       </PanelSectionRow>
     </PanelSection>
@@ -1377,6 +1480,16 @@ function Content() {
           </ButtonItem>
         </PanelSectionRow>
       </PanelSection>
+      {has("calibration") && <G7LightsSection state={state} write={(k, v) => write(k, v)} />}
+      {has("calibration") && (
+        <PanelSection title="Sticks">
+          <PanelSectionRow>
+            <ButtonItem layout="below" onClick={() => showModal(<CalibrationModal done={apply} />)}>
+              Calibrate Sticks and Triggers
+            </ButtonItem>
+          </PanelSectionRow>
+        </PanelSection>
+      )}
       {has("firmware") && <FirmwareSection title="Firmware" />}
     </>
   );

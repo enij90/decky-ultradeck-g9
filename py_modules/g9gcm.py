@@ -31,7 +31,8 @@ G9_FEATURES = ("vibration", "macros", "lights", "firmware", "button_swap")
 MODELS = {
     0x1134: dict(name="Legion G9", paddles=(1, 2, 3, 4), features=G9_FEATURES, page=GCM_DESCRIPTOR_PREFIX),
     0x1136: dict(name="Legion G9 (2026)", paddles=(1, 2, 3, 4), features=G9_FEATURES, page=GCM_DESCRIPTOR_PREFIX),
-    0x1129: dict(name="Legion G7", paddles=(1, 2), features=(), page=b"\x06\x00\xff"),
+    0x1129: dict(name="Legion G7", paddles=(1, 2), features=("firmware", "calibration"), page=b"\x06\x00\xff",
+                 factory={"left_stick_inner": 5, "right_stick_inner": 5}),
 }
 # Any other pad (other GameSir models share the vendor id and the GCM channel) is left alone: it is
 # only reported as unsupported. A pad opened by an explicit path (probes) gets no features.
@@ -93,6 +94,13 @@ FACTORY = {
     "vibration": 3,
     "layout_swapped": False,
 }
+
+# G7 with our firmware (130.50): Legion (1) and M (2) LEDs, command 05 l 06 rw colour. Colours are
+# the three RGB bits (1 red, 2 green, 4 blue, sums mix them, 0 off); 255 follows the mode again.
+G7_PATCHED = "130.50"
+G7_LEDS = {1: "led_legion", 2: "led_m"}
+G7_LED_BY_KEY = {key: led for led, key in G7_LEDS.items()}
+G7_LED_FOLLOW = 0xFF
 
 
 class G9Error(Exception):
@@ -196,7 +204,7 @@ class G9:
                 raise G9Unsupported(others[0])
             raise G9Error("no Legion controller configuration interface found (is the pad in Android mode?)")
         self.model = model_of(self.pid)
-        self.features = self.model["features"]
+        self.features = tuple(self.model["features"])
         self.fd = os.open(self.path, os.O_RDWR | os.O_NONBLOCK)
         self.lock = threading.Lock()
 
@@ -466,9 +474,37 @@ class G9:
         p = self.request(body + [sum8(body)], self._standard(0x05, 0x08))
         return list(p[5:8])
 
+    # ---- G7: LEDs (patched firmware) and stick calibration ----
+
+    def check_g7_leds(self):
+        """Adds the LED feature when the G7 runs our firmware (stock ignores 05)."""
+        if self.pid == 0x1129 and "g7_leds" not in self.features and self.info()["firmware"] == G7_PATCHED:
+            self.features += ("g7_leds",)
+
+    def get_g7_led(self, led):
+        body = [0x05, led, 0x06, 0x00, 0x00]
+        return self.request(body + [sum8(body)], self._standard(0x05, led))[4]
+
+    def set_g7_led(self, led, colour):
+        if colour != G7_LED_FOLLOW and not 0 <= colour <= 7:
+            raise G9Error(f"LED colour {colour}: 0-7 or 255")
+        body = [0x05, led, 0x06, 0x01, colour]
+        self.request(body + [sum8(body)], self._standard(0x05, led))
+
+    def calibrate(self, step):
+        """G7 firmware, GCM 0C: `0C 01 01` takes the centres of the sticks at rest and puts the dead
+        zones back to 5/100 and 5-95, then the pad records the sticks' and triggers' ranges;
+        `0C 01 02` saves. The pad does not reply."""
+        if "calibration" not in self.features or step not in (1, 2):
+            raise G9Error("calibration not available on this controller")
+        with self.lock:
+            self._drain()
+            os.write(self.fd, b"\x00" + bytes([0x0C, 0x01, step]))
+
     # ---- everything at once ----
 
     def state(self):
+        self.check_g7_leds()
         s = {"connected": True, "device": self.path, "model": self.model["name"],
              "pid": f"{VENDOR_ID.lower()}:{self.pid:04x}" if self.pid is not None else None,
              "features": list(self.features), **self.info()}
@@ -482,6 +518,9 @@ class G9:
             s["vibration_left"], s["vibration_right"] = left, right
             s["vibration"] = min(range(5), key=lambda i: abs(VIBRATION_LEVELS[i] - max(left, right)))
         s["layout_swapped"] = self.get_layout() == LAYOUT_SWAPPED
+        if "g7_leds" in self.features:
+            for led, key in G7_LEDS.items():
+                s[key] = self.get_g7_led(led)
         return s
 
     def apply(self, key, value):
@@ -502,12 +541,19 @@ class G9:
             self.set_vibration(level, level)
         elif key == "layout_swapped":
             self.set_layout(bool(value))
+        elif key in G7_LED_BY_KEY:
+            self.check_g7_leds()
+            if "g7_leds" not in self.features:
+                raise G9Error("the LED colours need the patched G7 firmware")
+            self.set_g7_led(G7_LED_BY_KEY[key], int(value))
+        elif key == "calibration":
+            self.calibrate(int(value))
         else:
             raise G9Error(f"unknown setting {key}")
 
     def factory_defaults(self):
         """Rewrite each setting with its factory value, as the official app does. Lights are left alone."""
-        for key, value in FACTORY.items():
+        for key, value in {**FACTORY, **self.model.get("factory", {})}.items():
             if key != "vibration" or "vibration" in self.features:
                 self.apply(key, value)
 
