@@ -42,7 +42,7 @@ needs the plugin running.
 |---------|-------------|----------|-------------------------------------------|
 | G9 2025 | `3537:1134` | tested   | tested, stock ↔ patched                   |
 | G9 2026 | `3537:1136` | untested | experimental, never tried on a controller |
-| G7      | `3537:1129` | untested | stock ↔ patched; the flasher is tested on a G7, the plugin not yet |
+| G7      | `3537:1129` | tested, except the d-pad options | tested, stock ↔ patched       |
 
 The G7 has fewer settings than the G9, as in the Legion app: dead zones, quick trigger, d-pad
 options, A↔B/X↔Y swap and the two paddles L4/R4. It has no vibration level or macros, and the
